@@ -30,7 +30,7 @@ export const SCENE_SCHEMA_DOC = `Scene JSON shape:
                inferredRole: 'floor'|'wall'|'prop'|'character'|'group'|'unknown',
                parent? } ],
   lights: [ { id, name, type: 'ambient'|'directional'|'point'|'spot', color, intensity, position, target?, castShadow } ],
-  camera: { position, target, lens, near, far },
+  camera: { position, target, lens, near, far, keyframes: [{ frame, position?, target?, lens?, interpolation }] },
   cameraPaths: [ { id, shape: 'line'|'circle'|'arc'|'rectangle', params, frames:[start,end], lookAt?, orientationMode } ],
   audio: [ { id, name, assetRef?, src, startFrame, durationFrames, volume, muted } ],
   commandLog: [ { id, source: 'user'|'claude', timestamp, action, payload } ],
@@ -52,8 +52,9 @@ Asset library note: imported models/images/audio (src/assets/import.ts) live in 
     color/emissive values must be hex color strings; metalness/roughness/opacity must be numbers in [0, 1]; map must be an asset library id.
 - set_keyframe       { objectId, frame, properties: Partial<{position,rotation,scale,color,opacity,metalness,roughness,emissive}>, interpolation? }
 - delete_keyframe    { objectId, frame }
-- move_camera        { position?, target?, lens? }
-- set_camera_keyframe{ frame, position?, target?, lens?, interpolation? }
+- move_camera        { position?, target?, lens? } — edits the camera's static base pose (what it rests at outside any keyframe/path range). Does not create a keyframe.
+- set_camera_keyframe{ frame, position?, target?, lens?, interpolation? } — adds (or replaces, if "frame" matches an existing one) a discrete camera stop in scene.camera.keyframes, interpolated the same way object set_keyframe is (linear/easeIn/easeOut/easeInOut/bezier). Use this for freeform multi-stop camera animation; use set_camera_path instead for a continuous shape-driven move (orbit/flythrough/pan along a line).
+- delete_camera_keyframe{ frame } — frame must match an existing camera keyframe exactly.
 - set_camera_path    { id?, shape: 'line'|'circle'|'arc'|'rectangle', params, frames:[start,end], lookAt?, orientationMode: 'path-aligned'|'look-at'|'fixed'|'free' }
     params by shape — only pass the fields for the chosen shape:
       line:      { start:{x,y,z}, end:{x,y,z} }

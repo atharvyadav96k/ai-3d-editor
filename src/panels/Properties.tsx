@@ -6,8 +6,9 @@
  */
 import { useState, type ReactNode } from 'react'
 import { useSceneStore } from '../scene/store.ts'
-import type { Vector3 } from '../scene/schema.ts'
+import type { Transform, Vector3 } from '../scene/schema.ts'
 import type { LightType } from '../scene/schema.ts'
+import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
 import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
 
 function NumberField({
@@ -88,29 +89,57 @@ function ObjectProperties({ objectId }: { objectId: string }) {
   const object = useSceneStore((s) => s.scene.objects.find((o) => o.id === objectId))
   const applyCommand = useSceneStore((s) => s.applyCommand)
   const lastError = useSceneStore((s) => s.lastError)
+  const scene = useSceneStore((s) => s.scene)
+  const currentFrame = useSceneStore((s) => s.currentFrame)
 
   if (!object) return null
-  const { transform, material } = object
+  const { material } = object
+  const isAnimated = object.keyframes.length > 0
+  // Show what's actually displayed (interpolated, if animated) — editing the
+  // static base transform would otherwise be invisible at a keyframed frame.
+  const transform: Transform = isAnimated
+    ? (getObjectStateAtFrame(scene, objectId, currentFrame)?.transform ?? object.transform)
+    : object.transform
+
+  const commitTransformField = (field: 'position' | 'rotation' | 'scale', value: Vector3) => {
+    if (isAnimated) {
+      const existingKf = object.keyframes.find((k) => k.frame === currentFrame)
+      applyCommand(
+        {
+          action: 'set_keyframe',
+          payload: {
+            objectId,
+            frame: currentFrame,
+            properties: { ...existingKf?.properties, [field]: value },
+            interpolation: existingKf?.interpolation,
+          },
+        },
+        'user',
+      )
+      return
+    }
+    if (field === 'position') applyCommand({ action: 'move_object', payload: { objectId, position: value } }, 'user')
+    else if (field === 'rotation')
+      applyCommand({ action: 'rotate_object', payload: { objectId, rotation: value } }, 'user')
+    else applyCommand({ action: 'scale_object', payload: { objectId, scale: value } }, 'user')
+  }
 
   return (
     <>
       <Section title={`${object.name} (${object.type})`}>
-        <Vector3Row
-          label="Position"
-          value={transform.position}
-          onChange={(position) => applyCommand({ action: 'move_object', payload: { objectId, position } }, 'user')}
-        />
+        {isAnimated && (
+          <p className="text-[10px] text-amber-400">
+            Animated — editing at frame {currentFrame} sets/updates a keyframe there.
+          </p>
+        )}
+        <Vector3Row label="Position" value={transform.position} onChange={(v) => commitTransformField('position', v)} />
         <Vector3Row
           label="Rotation"
           value={transform.rotation}
           step={0.05}
-          onChange={(rotation) => applyCommand({ action: 'rotate_object', payload: { objectId, rotation } }, 'user')}
+          onChange={(v) => commitTransformField('rotation', v)}
         />
-        <Vector3Row
-          label="Scale"
-          value={transform.scale}
-          onChange={(scale) => applyCommand({ action: 'scale_object', payload: { objectId, scale } }, 'user')}
-        />
+        <Vector3Row label="Scale" value={transform.scale} onChange={(v) => commitTransformField('scale', v)} />
       </Section>
 
       <Section title="Material">
@@ -184,27 +213,43 @@ function ObjectProperties({ objectId }: { objectId: string }) {
 }
 
 function CameraProperties() {
-  const camera = useSceneStore((s) => s.scene.camera)
+  const scene = useSceneStore((s) => s.scene)
+  const currentFrame = useSceneStore((s) => s.currentFrame)
   const applyCommand = useSceneStore((s) => s.applyCommand)
+  const isAnimated = scene.camera.keyframes.length > 0
+  const resolved = isAnimated ? getCameraStateAtFrame(scene, currentFrame) : scene.camera
+
+  const commitCameraField = (field: 'position' | 'target' | 'lens', value: Vector3 | number) => {
+    if (isAnimated) {
+      const existingKf = scene.camera.keyframes.find((k) => k.frame === currentFrame)
+      applyCommand(
+        {
+          action: 'set_camera_keyframe',
+          payload: {
+            frame: currentFrame,
+            position: field === 'position' ? (value as Vector3) : existingKf?.position,
+            target: field === 'target' ? (value as Vector3) : existingKf?.target,
+            lens: field === 'lens' ? (value as number) : existingKf?.lens,
+            interpolation: existingKf?.interpolation ?? 'linear',
+          },
+        },
+        'user',
+      )
+      return
+    }
+    applyCommand({ action: 'move_camera', payload: { [field]: value } } as never, 'user')
+  }
 
   return (
     <Section title="Camera">
-      <Vector3Row
-        label="Position"
-        value={camera.position}
-        onChange={(position) => applyCommand({ action: 'move_camera', payload: { position } }, 'user')}
-      />
-      <Vector3Row
-        label="Target"
-        value={camera.target}
-        onChange={(target) => applyCommand({ action: 'move_camera', payload: { target } }, 'user')}
-      />
-      <NumberField
-        label="lens"
-        value={camera.lens}
-        step={1}
-        onCommit={(lens) => applyCommand({ action: 'move_camera', payload: { lens } }, 'user')}
-      />
+      {isAnimated && (
+        <p className="text-[10px] text-amber-400">
+          Animated — editing at frame {currentFrame} sets/updates a keyframe there.
+        </p>
+      )}
+      <Vector3Row label="Position" value={resolved.position} onChange={(v) => commitCameraField('position', v)} />
+      <Vector3Row label="Target" value={resolved.target} onChange={(v) => commitCameraField('target', v)} />
+      <NumberField label="lens" value={resolved.lens} step={1} onCommit={(v) => commitCameraField('lens', v)} />
       <p className="pt-1 text-[10px] text-zinc-500">
         Field of view in degrees. Drag the camera icon in the viewport to move it, or use "View from camera" to
         preview its shot.

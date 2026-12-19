@@ -41,6 +41,7 @@ import * as THREE from 'three'
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer'
 import { useAssetStore } from '../assets/import.ts'
 import { frameToT, isFrameOnPath, samplePath } from '../camera/paths.ts'
+import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { CameraPath, Light, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
 
@@ -265,8 +266,14 @@ function resolveOrientationTarget(
 function updateCameraForFrame(camera: THREE.PerspectiveCamera, scene: Scene, frame: number) {
   const path = scene.cameraPaths.find((cp) => isFrameOnPath(cp, frame))
   if (!path) {
-    camera.position.set(scene.camera.position.x, scene.camera.position.y, scene.camera.position.z)
-    camera.lookAt(scene.camera.target.x, scene.camera.target.y, scene.camera.target.z)
+    // No active path — fall back to the (possibly keyframe-interpolated) base camera.
+    const resolved = getCameraStateAtFrame(scene, frame)
+    camera.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
+    camera.lookAt(resolved.target.x, resolved.target.y, resolved.target.z)
+    if (camera.fov !== resolved.lens) {
+      camera.fov = resolved.lens
+      camera.updateProjectionMatrix()
+    }
     return
   }
   const t = frameToT(path, frame)

@@ -2,6 +2,7 @@ import { Line } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useCallback, useMemo, useRef } from 'react'
 import * as THREE from 'three'
+import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { useSceneStore } from '../scene/store.ts'
 import { CAMERA_PSEUDO_ID } from './cameraSelection.ts'
 
@@ -23,10 +24,22 @@ const HIDE_DISTANCE = 1.5
  * "the scene's actual camera" (the Blender model) is what makes it visible.
  */
 export function CameraMarker({ onRef }: { onRef: (id: string, mesh: THREE.Object3D | null) => void }) {
-  const camera = useSceneStore((s) => s.scene.camera)
   const select = useSceneStore((s) => s.select)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const isSelected = selectedObjectId === CAMERA_PSEUDO_ID
+  // Reflects keyframe interpolation while scrubbing/playing, same as object
+  // meshes (SceneObjects.tsx) via getObjectStateAtFrame — dragging the gizmo
+  // still edits the static base pose (scene.camera), same existing pattern
+  // as dragging an animated object's gizmo.
+  //
+  // getCameraStateAtFrame returns a fresh object every call, so it can't be
+  // computed inside the zustand selector itself (useSyncExternalStore
+  // requires getSnapshot to be referentially stable when nothing relevant
+  // changed, or it re-renders forever) — select the raw scene/frame instead
+  // and derive the resolved pose in a plain useMemo.
+  const scene = useSceneStore((s) => s.scene)
+  const currentFrame = useSceneStore((s) => s.currentFrame)
+  const camera = useMemo(() => getCameraStateAtFrame(scene, currentFrame), [scene, currentFrame])
   const { camera: activeCamera } = useThree()
   const visualRef = useRef<THREE.Group>(null)
   const markerGroupRef = useRef<THREE.Group | null>(null)

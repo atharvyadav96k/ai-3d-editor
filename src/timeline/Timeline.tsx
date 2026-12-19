@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioTrack } from '../audio/AudioTrack.tsx'
+import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { useSceneStore } from '../scene/store.ts'
+import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
+import { CameraKeyframeMarker } from './CameraKeyframeMarker.tsx'
 import { usePlaybackStore } from './playback.ts'
 import { Track, insertKeyframeAtFrame, type SelectedKeyframe } from './Track.tsx'
 
@@ -26,6 +29,7 @@ export function Timeline() {
   const currentFrame = useSceneStore((s) => s.currentFrame)
   const applyCommand = useSceneStore((s) => s.applyCommand)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
+  const select = useSceneStore((s) => s.select)
 
   const isPlaying = usePlaybackStore((s) => s.isPlaying)
   const loop = usePlaybackStore((s) => s.loop)
@@ -43,6 +47,27 @@ export function Timeline() {
   const totalFrames = scene.settings.totalFrames
   const fps = scene.settings.fps
   const trackWidth = Math.max(1, totalFrames) * PIXELS_PER_FRAME
+
+  const addCameraKeyframeAt = useCallback(
+    (frame: number) => {
+      const clamped = Math.max(0, Math.min(totalFrames, Math.round(frame)))
+      const resolved = getCameraStateAtFrame(scene, clamped)
+      applyCommand(
+        {
+          action: 'set_camera_keyframe',
+          payload: {
+            frame: clamped,
+            position: resolved.position,
+            target: resolved.target,
+            lens: resolved.lens,
+            interpolation: 'linear',
+          },
+        },
+        'user',
+      )
+    },
+    [applyCommand, scene, totalFrames],
+  )
 
   const frameFromClientX = useCallback(
     (clientX: number) => {
@@ -85,10 +110,14 @@ export function Timeline() {
       if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
-        applyCommand(
-          { action: 'delete_keyframe', payload: { objectId: selectedKeyframe.objectId, frame: selectedKeyframe.frame } },
-          'user',
-        )
+        if (selectedKeyframe.objectId === CAMERA_PSEUDO_ID) {
+          applyCommand({ action: 'delete_camera_keyframe', payload: { frame: selectedKeyframe.frame } }, 'user')
+        } else {
+          applyCommand(
+            { action: 'delete_keyframe', payload: { objectId: selectedKeyframe.objectId, frame: selectedKeyframe.frame } },
+            'user',
+          )
+        }
         setSelectedKeyframe(null)
       }
     }
@@ -165,11 +194,15 @@ export function Timeline() {
           <button
             type="button"
             onClick={() => {
+              if (selectedObjectId === CAMERA_PSEUDO_ID) {
+                addCameraKeyframeAt(currentFrame)
+                return
+              }
               const obj = scene.objects.find((o) => o.id === selectedObjectId)
               if (obj) insertKeyframeAtFrame(applyCommand, obj, currentFrame, totalFrames)
             }}
             className="rounded bg-sky-700 px-2 py-1 font-medium text-white hover:bg-sky-600"
-            title="Add a keyframe for the selected object at the current frame"
+            title="Add a keyframe for the selected object/camera at the current frame"
           >
             + Keyframe
           </button>
@@ -232,17 +265,34 @@ export function Timeline() {
           ))}
 
           <div className="flex">
-            <div className="sticky left-0 z-10 flex h-8 w-40 shrink-0 items-center border-b border-r border-zinc-800 bg-zinc-900 px-2 font-medium text-zinc-500">
-              Camera
+            <div className="sticky left-0 z-10 flex h-8 w-40 shrink-0 items-center justify-between gap-1 border-b border-r border-zinc-800 bg-zinc-900 px-2 font-medium text-zinc-200">
+              <span>Camera</span>
+              <button
+                type="button"
+                onClick={() => {
+                  select(CAMERA_PSEUDO_ID)
+                  addCameraKeyframeAt(currentFrame)
+                }}
+                className="shrink-0 rounded px-1 text-emerald-400 hover:bg-emerald-950/60"
+                title="Add a camera keyframe at the current frame"
+              >
+                +◆
+              </button>
             </div>
             <div
-              className="relative h-8 shrink-0 border-b border-zinc-800/70"
+              className="relative h-8 shrink-0 cursor-pointer border-b border-zinc-800/70"
               style={{ width: trackWidth }}
+              onClick={() => select(CAMERA_PSEUDO_ID)}
+              onDoubleClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect()
+                addCameraKeyframeAt((e.clientX - rect.left) / PIXELS_PER_FRAME)
+              }}
+              title="Double-click to add a camera keyframe here"
             >
-              {scene.cameraPaths.length === 0 && (
+              {scene.cameraPaths.length === 0 && scene.camera.keyframes.length === 0 && (
                 <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-zinc-600">
-                  No camera path yet — ask Claude to "orbit the camera around X", or drag the path gizmo in the
-                  viewport after adding one.
+                  No camera animation yet — double-click here (or "+◆") for a keyframe, or ask Claude to "orbit the
+                  camera around X" for a path.
                 </span>
               )}
               {scene.cameraPaths.map((path) => {
@@ -253,11 +303,14 @@ export function Timeline() {
                 return (
                   <div
                     key={path.id}
-                    className={`group absolute top-1 h-6 cursor-pointer rounded border px-1.5 text-[10px] leading-6 ${
+                    className={`group absolute top-0 h-4 cursor-pointer rounded border px-1.5 text-[10px] leading-4 ${
                       active ? 'border-amber-500 bg-amber-900/50 text-amber-100' : 'border-sky-800 bg-sky-950/60 text-sky-200'
                     }`}
                     style={{ left, width }}
-                    onClick={() => seek(start)}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      seek(start)
+                    }}
                     title={`${path.shape} path, frames ${start}–${end} (${path.orientationMode}) — click to jump to start`}
                   >
                     <span className="truncate">{path.shape}</span>
@@ -275,6 +328,16 @@ export function Timeline() {
                   </div>
                 )
               })}
+              {scene.camera.keyframes.map((kf) => (
+                <CameraKeyframeMarker
+                  key={kf.frame}
+                  keyframe={kf}
+                  pixelsPerFrame={PIXELS_PER_FRAME}
+                  totalFrames={totalFrames}
+                  isSelected={selectedKeyframe?.objectId === CAMERA_PSEUDO_ID && selectedKeyframe.frame === kf.frame}
+                  onSelect={() => setSelectedKeyframe({ objectId: CAMERA_PSEUDO_ID, frame: kf.frame })}
+                />
+              ))}
             </div>
           </div>
 

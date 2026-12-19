@@ -7,6 +7,7 @@ import {
   defaultMaterial,
   defaultTransform,
   type Camera,
+  type CameraKeyframe,
   type CameraPath,
   type Command,
   type Light,
@@ -135,18 +136,25 @@ function applyAction(scene: Scene, action: CommandAction, payload: unknown): Sce
     }
 
     case 'set_camera_keyframe': {
-      // Camera keyframes are stored as object keyframes on a synthetic
-      // "camera" track; for v1 we fold them directly into camera state
-      // when they land on/after the current settings are applied by the
-      // timeline. Kept minimal here; timeline phase extends this.
       const p = payload as CommandPayloadMap['set_camera_keyframe']
-      const cam: Camera = {
-        ...scene.camera,
-        position: p.position ?? scene.camera.position,
-        target: p.target ?? scene.camera.target,
-        lens: p.lens ?? scene.camera.lens,
+      const kf: CameraKeyframe = {
+        frame: p.frame,
+        position: p.position,
+        target: p.target,
+        lens: p.lens,
+        interpolation: p.interpolation ?? 'linear',
       }
-      return { ...scene, camera: cam }
+      const existing = scene.camera.keyframes.filter((k) => k.frame !== p.frame)
+      const keyframes = [...existing, kf].sort((a, b) => a.frame - b.frame)
+      return { ...scene, camera: { ...scene.camera, keyframes } }
+    }
+
+    case 'delete_camera_keyframe': {
+      const p = payload as CommandPayloadMap['delete_camera_keyframe']
+      return {
+        ...scene,
+        camera: { ...scene.camera, keyframes: scene.camera.keyframes.filter((k) => k.frame !== p.frame) },
+      }
     }
 
     case 'set_camera_path': {

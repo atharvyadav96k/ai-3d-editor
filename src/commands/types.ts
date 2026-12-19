@@ -78,6 +78,10 @@ export interface SetCameraKeyframePayload {
   interpolation?: InterpolationMode
 }
 
+export interface DeleteCameraKeyframePayload {
+  frame: number
+}
+
 export type SetCameraPathPayload = Omit<CameraPath, 'id'> & { id?: string }
 
 export interface ClearCameraPathPayload {
@@ -161,6 +165,7 @@ export interface CommandPayloadMap {
   delete_keyframe: DeleteKeyframePayload
   move_camera: MoveCameraPayload
   set_camera_keyframe: SetCameraKeyframePayload
+  delete_camera_keyframe: DeleteCameraKeyframePayload
   set_camera_path: SetCameraPathPayload
   clear_camera_path: ClearCameraPathPayload
   add_light: AddLightPayload
@@ -187,6 +192,7 @@ export const COMMAND_ACTIONS: CommandAction[] = [
   'delete_keyframe',
   'move_camera',
   'set_camera_keyframe',
+  'delete_camera_keyframe',
   'set_camera_path',
   'clear_camera_path',
   'add_light',

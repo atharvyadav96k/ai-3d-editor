@@ -7,6 +7,7 @@
 import { cubicBezierEase } from '../timeline/interpolation.ts'
 import type {
   BezierHandles,
+  CameraKeyframe,
   InterpolationMode,
   Keyframe,
   Scene,
@@ -121,6 +122,65 @@ export function getObjectStateAtFrame(
     color: resolvedNext.color,
     opacity: lerp(resolvedPrev.opacity, resolvedNext.opacity, eased),
   }
+}
+
+/**
+ * Camera position/target/lens at a given frame, interpolated between
+ * `scene.camera.keyframes` the same way `getObjectStateAtFrame` interpolates
+ * object transforms. Falls back to the camera's static base pose when it has
+ * no keyframes, or `frame` is outside the keyframed range (clamped).
+ *
+ * This is independent of `cameraPaths` (continuous shape-driven curves,
+ * see camera/paths.ts) — CameraRig.tsx checks for an active path first and
+ * only falls back to keyframe interpolation when none is active.
+ */
+export function getCameraStateAtFrame(
+  scene: Scene,
+  frame: number,
+): { position: Vector3; target: Vector3; lens: number } {
+  const base = { position: scene.camera.position, target: scene.camera.target, lens: scene.camera.lens }
+  const keyframes = scene.camera.keyframes
+  if (keyframes.length === 0) return base
+
+  const sorted = [...keyframes].sort((a, b) => a.frame - b.frame)
+  const applyProps = (
+    acc: { position: Vector3; target: Vector3; lens: number },
+    k: CameraKeyframe,
+  ) => ({
+    position: k.position ?? acc.position,
+    target: k.target ?? acc.target,
+    lens: k.lens ?? acc.lens,
+  })
+
+  if (frame <= sorted[0].frame) return applyProps(base, sorted[0])
+  const lastKf = sorted[sorted.length - 1]
+  if (frame >= lastKf.frame) return sorted.reduce(applyProps, base)
+
+  let prevIdx = 0
+  for (let i = 0; i < sorted.length; i += 1) {
+    if (sorted[i].frame <= frame) prevIdx = i
+  }
+  const prev = sorted[prevIdx]
+  const next = sorted[prevIdx + 1] ?? prev
+  const span = next.frame - prev.frame
+  const t = span === 0 ? 1 : (frame - prev.frame) / span
+  const eased = ease(t, next.interpolation, prev.handles?.out, next.handles?.in)
+
+  const resolvedPrev = sorted.slice(0, prevIdx + 1).reduce(applyProps, base)
+  const resolvedNext = applyProps(resolvedPrev, next)
+
+  return {
+    position: lerpVec3(resolvedPrev.position, resolvedNext.position, eased),
+    target: lerpVec3(resolvedPrev.target, resolvedNext.target, eased),
+    lens: lerp(resolvedPrev.lens, resolvedNext.lens, eased),
+  }
+}
+
+/** Frame range covered by the camera's keyframes, or null if it has none. */
+export function getCameraKeyframeRange(scene: Scene): [number, number] | null {
+  if (scene.camera.keyframes.length === 0) return null
+  const frames = scene.camera.keyframes.map((k) => k.frame)
+  return [Math.min(...frames), Math.max(...frames)]
 }
 
 export function getSceneBounds(scene: Scene): { min: Vector3; max: Vector3 } {

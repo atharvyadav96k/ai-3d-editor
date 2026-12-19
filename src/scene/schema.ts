@@ -108,6 +108,16 @@ export interface Light {
   castShadow: boolean
 }
 
+/** A discrete camera stop — like an object Keyframe, but for position/target/lens. */
+export interface CameraKeyframe {
+  frame: number
+  position?: Vector3
+  target?: Vector3
+  lens?: number
+  interpolation: InterpolationMode
+  handles?: BezierHandles
+}
+
 export interface Camera {
   position: Vector3
   target: Vector3
@@ -115,6 +125,9 @@ export interface Camera {
   lens: number
   near: number
   far: number
+  /** Discrete, freeform animation stops — separate from `cameraPaths`' shape-driven
+   *  continuous curves. Empty when the camera is static or only path-driven. */
+  keyframes: CameraKeyframe[]
 }
 
 export const defaultCamera = (): Camera => ({
@@ -123,6 +136,7 @@ export const defaultCamera = (): Camera => ({
   lens: 50,
   near: 0.1,
   far: 1000,
+  keyframes: [],
 })
 
 export type CameraPathShape = 'line' | 'circle' | 'arc' | 'rectangle'

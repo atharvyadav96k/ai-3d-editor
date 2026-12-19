@@ -366,10 +366,39 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
       return errors
     }
 
-    case 'set_camera_keyframe':
     case 'move_camera': {
       const p = payload as unknown as CommandPayloadMap['move_camera']
       if (p.position) errors.push(...checkBounds(scene, p.position, 'Camera'))
+      return errors
+    }
+
+    case 'set_camera_keyframe': {
+      const p = payload as unknown as CommandPayloadMap['set_camera_keyframe']
+      if (p.frame < 0 || p.frame > scene.settings.totalFrames) {
+        errors.push(
+          err(
+            'range',
+            `Frame ${p.frame} is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+            `Use a frame between 0 and ${scene.settings.totalFrames}, or extend totalFrames with set_scene_settings.`,
+            p.frame,
+          ),
+        )
+      }
+      if (p.position) errors.push(...checkBounds(scene, p.position, 'Camera'))
+      return errors
+    }
+
+    case 'delete_camera_keyframe': {
+      const p = payload as unknown as CommandPayloadMap['delete_camera_keyframe']
+      if (!scene.camera.keyframes.some((k) => k.frame === p.frame)) {
+        return [
+          err(
+            'reference',
+            `Camera has no keyframe at frame ${p.frame}.`,
+            'Check the camera\'s existing keyframe frames against the scene state.',
+          ),
+        ]
+      }
       return errors
     }
 

@@ -3,6 +3,7 @@ import { Canvas } from '@react-three/fiber'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
+import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { useSceneStore } from '../scene/store.ts'
 import { CameraMarker } from './CameraMarker.tsx'
 import { CAMERA_PSEUDO_ID } from './cameraSelection.ts'
@@ -35,7 +36,7 @@ function SceneContent({
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const select = useSceneStore((s) => s.select)
   const [meshes, setMeshes] = useState<Record<string, THREE.Object3D>>({})
-  const [pathActive, setPathActive] = useState(false)
+  const [cameraAnimActive, setCameraAnimActive] = useState(false)
   const controlsRef = useRef<OrbitControlsImpl | null>(null)
 
   const handleRef = useCallback((id: string, mesh: THREE.Object3D | null) => {
@@ -52,15 +53,17 @@ function SceneContent({
   }, [])
 
   // One-shot "look through the scene camera" — snaps this free editor view
-  // to the scene camera's current pose so you can preview the shot, without
-  // permanently binding the two (you can keep orbiting freely afterward).
+  // to the scene camera's current (possibly keyframe/path-interpolated) pose
+  // at the current frame, so you can preview the shot, without permanently
+  // binding the two (you can keep orbiting freely afterward).
   useEffect(() => {
     registerViewFromCamera(() => {
       const controls = controlsRef.current
       if (!controls) return
-      const cam = useSceneStore.getState().scene.camera
-      controls.object.position.set(cam.position.x, cam.position.y, cam.position.z)
-      controls.target.set(cam.target.x, cam.target.y, cam.target.z)
+      const { scene, currentFrame } = useSceneStore.getState()
+      const resolved = getCameraStateAtFrame(scene, currentFrame)
+      controls.object.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
+      controls.target.set(resolved.target.x, resolved.target.y, resolved.target.z)
       controls.update()
     })
   }, [registerViewFromCamera])
@@ -73,11 +76,11 @@ function SceneContent({
       <PerspectiveCamera makeDefault position={EDITOR_START_POSITION} fov={50} near={0.1} far={1000} />
       <OrbitControls
         ref={controlsRef}
-        enabled={orbitEnabled && !pathActive}
+        enabled={orbitEnabled && !cameraAnimActive}
         target={EDITOR_START_TARGET}
         makeDefault
       />
-      <CameraRig onActiveChange={setPathActive} />
+      <CameraRig onActiveChange={setCameraAnimActive} />
       <gridHelper args={[50, 50, '#3a3b44', '#23242c']} />
       <Lights />
       <group onPointerMissed={() => select(null)}>
