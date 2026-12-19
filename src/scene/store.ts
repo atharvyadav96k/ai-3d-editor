@@ -6,14 +6,10 @@
 import { create } from 'zustand'
 import { applyCommand as interpret, genId } from '../commands/interpreter.ts'
 import { stampCommand } from '../commands/log.ts'
+import { applyLocks } from '../commands/locks.ts'
 import type { CommandAction, CommandInput } from '../commands/types.ts'
-import {
-  defaultCamera,
-  defaultMaterial,
-  type Command,
-  type CommandSource,
-  type Scene,
-} from './schema.ts'
+import { validateCommand, type ValidationError } from '../commands/validator.ts'
+import { defaultCamera, defaultMaterial, type CommandSource, type Scene } from './schema.ts'
 
 function createDemoScene(): Scene {
   const now = Date.now()
@@ -86,26 +82,13 @@ function createDemoScene(): Scene {
   }
 }
 
-export type ApplyResult = { ok: true } | { ok: false; errors: string[] }
-
-/** Hook points filled in by commands/validator.ts and commands/locks.ts (Phase 3). */
-export interface CommandPipeline {
-  validate?: (scene: Scene, command: Command) => string[]
-  onApplied?: (scene: Scene, command: Command) => Scene
-}
-
-let pipeline: CommandPipeline = {}
-
-/** Registers the validation/lock pipeline. Called once from app bootstrap. */
-export function setCommandPipeline(next: CommandPipeline): void {
-  pipeline = next
-}
+export type ApplyResult = { ok: true } | { ok: false; errors: ValidationError[] }
 
 interface SceneStore {
   scene: Scene
   selectedObjectId: string | null
   currentFrame: number
-  lastError: string[] | null
+  lastError: ValidationError[] | null
 
   select: (objectId: string | null) => void
   setCurrentFrame: (frame: number) => void
@@ -131,14 +114,14 @@ export const useSceneStore = create<SceneStore>((set, get) => ({
     const scene = get().scene
     const command = stampCommand(input, source)
 
-    const errors = pipeline.validate?.(scene, command) ?? []
+    const errors = validateCommand(scene, command)
     if (errors.length > 0) {
       set({ lastError: errors })
       return { ok: false, errors }
     }
 
-    let next = interpret(scene, command)
-    next = pipeline.onApplied?.(next, command) ?? next
+    const interpreted = interpret(scene, command)
+    const next = applyLocks(interpreted, command)
     set({ scene: next, lastError: null })
     return { ok: true }
   },
