@@ -1,7 +1,9 @@
 import { useCallback, useMemo } from 'react'
 import * as THREE from 'three'
+import { SkeletonUtils } from 'three-stdlib'
 import { useSceneStore } from '../scene/store.ts'
 import { getObjectStateAtFrame } from '../scene/selectors.ts'
+import { useAssetStore } from '../assets/import.ts'
 import type { SceneObject } from '../scene/schema.ts'
 
 function geometryFor(obj: SceneObject) {
@@ -16,9 +18,88 @@ function geometryFor(obj: SceneObject) {
       return <planeGeometry args={[1, 1]} />
     case 'asset':
     default:
-      // Asset geometry loading lands in the assets phase; show a stand-in.
+      // Handled separately by AssetObject — never reached for type 'asset'.
       return <boxGeometry args={[1, 1, 1]} />
   }
+}
+
+interface AssetObjectProps {
+  object: SceneObject
+  position: [number, number, number]
+  rotation: [number, number, number]
+  scale: [number, number, number]
+  isSelected: boolean
+  onRef: (id: string, mesh: THREE.Object3D | null) => void
+  onSelect: () => void
+}
+
+/**
+ * Renders a `type: 'asset'` SceneObject by cloning the loaded GLTF/OBJ scene
+ * graph from the asset registry (`src/assets/import.ts`). Each instance gets
+ * its own clone (via three-stdlib's SkeletonUtils, which also handles
+ * skinned/rigged meshes correctly) so multiple placements of the same asset
+ * don't share a transform.
+ */
+function AssetObject({ object, position, rotation, scale, isSelected, onRef, onSelect }: AssetObjectProps) {
+  const record = useAssetStore((s) => (object.assetRef ? s.assets[object.assetRef] : undefined))
+
+  const cloned = useMemo(() => {
+    if (!record?.object3d) return null
+    return SkeletonUtils.clone(record.object3d) as THREE.Object3D
+  }, [record])
+
+  const refCallback = useCallback(
+    (group: THREE.Object3D | null) => onRef(object.id, group),
+    [object.id, onRef],
+  )
+
+  if (!cloned) {
+    // Asset missing from this session's in-memory registry (e.g. after a
+    // page reload — assets aren't persisted yet) — render a placeholder box
+    // so the object is still visible/selectable rather than silently gone.
+    return (
+      <mesh
+        ref={refCallback}
+        position={position}
+        rotation={rotation}
+        scale={scale}
+        onClick={(e) => {
+          e.stopPropagation()
+          onSelect()
+        }}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#ff4d6d" wireframe />
+        {isSelected && (
+          <lineSegments>
+            <edgesGeometry args={[new THREE.BoxGeometry(1.02, 1.02, 1.02)]} />
+            <lineBasicMaterial color="#ffb703" />
+          </lineSegments>
+        )}
+      </mesh>
+    )
+  }
+
+  return (
+    <group
+      ref={refCallback}
+      position={position}
+      rotation={rotation}
+      scale={scale}
+      onClick={(e) => {
+        e.stopPropagation()
+        onSelect()
+      }}
+    >
+      <primitive object={cloned} />
+      {isSelected && (
+        <lineSegments>
+          <edgesGeometry args={[new THREE.BoxGeometry(1.02, 1.02, 1.02)]} />
+          <lineBasicMaterial color="#ffb703" />
+        </lineSegments>
+      )}
+    </group>
+  )
 }
 
 interface SceneObjectMeshProps {
@@ -68,6 +149,24 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
     [object.id, onRef],
   )
 
+  // material.map is an asset-library id (see src/assets/import.ts); resolve
+  // it to the loaded THREE.Texture, if present in this session's registry.
+  const mapTexture = useAssetStore((s) => (object.material.map ? s.assets[object.material.map]?.texture : undefined))
+
+  if (object.type === 'asset') {
+    return (
+      <AssetObject
+        object={object}
+        position={position}
+        rotation={rotation}
+        scale={scale}
+        isSelected={isSelected}
+        onRef={onRef}
+        onSelect={() => select(object.id)}
+      />
+    )
+  }
+
   return (
     <mesh
       ref={refCallback}
@@ -89,6 +188,7 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
         opacity={resolved.opacity}
         transparent={resolved.opacity < 1}
         emissive={object.material.emissive}
+        map={mapTexture ?? null}
       />
       {isSelected && (
         <lineSegments>

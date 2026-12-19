@@ -1,0 +1,310 @@
+/**
+ * Properties panel — editor for the selected object's transform + material,
+ * plus a scene-wide lighting section. Every edit here is a `user`-sourced
+ * command through the same `applyCommand` pipeline the gizmo uses, so it
+ * creates/refreshes the same property locks and runs through the validator.
+ */
+import { useState, type ReactNode } from 'react'
+import { useSceneStore } from '../scene/store.ts'
+import type { Vector3 } from '../scene/schema.ts'
+import type { LightType } from '../scene/schema.ts'
+
+function NumberField({
+  label,
+  value,
+  onCommit,
+  step = 0.1,
+}: {
+  label: string
+  value: number
+  onCommit: (v: number) => void
+  step?: number
+}) {
+  const [text, setText] = useState(value.toFixed(3))
+  // Keep the field in sync with external updates (e.g. gizmo drags) while
+  // the user isn't actively typing in it.
+  const [focused, setFocused] = useState(false)
+  if (!focused && text !== value.toFixed(3)) {
+    setText(value.toFixed(3))
+  }
+  return (
+    <label className="flex items-center gap-1 text-[10px] text-zinc-400">
+      <span className="w-3 shrink-0 uppercase text-zinc-500">{label}</span>
+      <input
+        type="number"
+        step={step}
+        value={text}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          setFocused(false)
+          const n = Number(text)
+          if (!Number.isNaN(n)) onCommit(n)
+          else setText(value.toFixed(3))
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        }}
+        className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-right text-xs text-zinc-100 focus:outline-none focus:ring-1 focus:ring-sky-700"
+      />
+    </label>
+  )
+}
+
+function Vector3Row({
+  label,
+  value,
+  onChange,
+  step = 0.1,
+}: {
+  label: string
+  value: Vector3
+  onChange: (v: Vector3) => void
+  step?: number
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-14 shrink-0 text-[10px] uppercase tracking-wide text-zinc-500">{label}</span>
+      <div className="grid flex-1 grid-cols-3 gap-1">
+        <NumberField label="x" value={value.x} step={step} onCommit={(x) => onChange({ ...value, x })} />
+        <NumberField label="y" value={value.y} step={step} onCommit={(y) => onChange({ ...value, y })} />
+        <NumberField label="z" value={value.z} step={step} onCommit={(z) => onChange({ ...value, z })} />
+      </div>
+    </div>
+  )
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="border-b border-zinc-800 px-3 py-2">
+      <h3 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">{title}</h3>
+      <div className="space-y-1.5">{children}</div>
+    </section>
+  )
+}
+
+function ObjectProperties({ objectId }: { objectId: string }) {
+  const object = useSceneStore((s) => s.scene.objects.find((o) => o.id === objectId))
+  const applyCommand = useSceneStore((s) => s.applyCommand)
+  const lastError = useSceneStore((s) => s.lastError)
+
+  if (!object) return null
+  const { transform, material } = object
+
+  return (
+    <>
+      <Section title={`${object.name} (${object.type})`}>
+        <Vector3Row
+          label="Position"
+          value={transform.position}
+          onChange={(position) => applyCommand({ action: 'move_object', payload: { objectId, position } }, 'user')}
+        />
+        <Vector3Row
+          label="Rotation"
+          value={transform.rotation}
+          step={0.05}
+          onChange={(rotation) => applyCommand({ action: 'rotate_object', payload: { objectId, rotation } }, 'user')}
+        />
+        <Vector3Row
+          label="Scale"
+          value={transform.scale}
+          onChange={(scale) => applyCommand({ action: 'scale_object', payload: { objectId, scale } }, 'user')}
+        />
+      </Section>
+
+      <Section title="Material">
+        <label className="flex items-center justify-between text-[10px] text-zinc-400">
+          <span className="uppercase">Color</span>
+          <input
+            type="color"
+            value={material.color}
+            onChange={(e) =>
+              applyCommand(
+                { action: 'set_property', payload: { objectId, property: 'color', value: e.target.value } },
+                'user',
+              )
+            }
+            className="h-5 w-10 cursor-pointer rounded border border-zinc-700 bg-transparent"
+          />
+        </label>
+        <label className="flex items-center justify-between text-[10px] text-zinc-400">
+          <span className="uppercase">Emissive</span>
+          <input
+            type="color"
+            value={material.emissive}
+            onChange={(e) =>
+              applyCommand(
+                { action: 'set_property', payload: { objectId, property: 'emissive', value: e.target.value } },
+                'user',
+              )
+            }
+            className="h-5 w-10 cursor-pointer rounded border border-zinc-700 bg-transparent"
+          />
+        </label>
+        {(
+          [
+            ['metalness', material.metalness],
+            ['roughness', material.roughness],
+            ['opacity', material.opacity],
+          ] as const
+        ).map(([prop, val]) => (
+          <label key={prop} className="flex items-center gap-2 text-[10px] text-zinc-400">
+            <span className="w-16 shrink-0 uppercase">{prop}</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={val}
+              onChange={(e) =>
+                applyCommand(
+                  { action: 'set_property', payload: { objectId, property: prop, value: Number(e.target.value) } },
+                  'user',
+                )
+              }
+              className="flex-1"
+            />
+            <span className="w-8 shrink-0 text-right font-mono">{val.toFixed(2)}</span>
+          </label>
+        ))}
+      </Section>
+
+      {lastError && lastError.length > 0 && (
+        <div className="mx-3 mt-2 rounded border border-red-800 bg-red-950/60 p-1.5 text-[10px] text-red-200">
+          {lastError.map((e, i) => (
+            <div key={i}>
+              {e.error_type}: {e.message}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+const LIGHT_TYPES: LightType[] = ['ambient', 'directional', 'point', 'spot']
+
+function LightingSection() {
+  const lights = useSceneStore((s) => s.scene.lights)
+  const applyCommand = useSceneStore((s) => s.applyCommand)
+
+  return (
+    <Section title="Lighting">
+      {lights.length === 0 && <p className="text-[10px] text-zinc-500">No lights.</p>}
+      {lights.map((light) => (
+        <div key={light.id} className="space-y-1 rounded border border-zinc-800 p-1.5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-zinc-200">{light.name}</span>
+            <select
+              value={light.type}
+              disabled
+              className="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-400"
+              title="Light type is fixed after creation; remove and re-add to change it."
+            >
+              {LIGHT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => applyCommand({ action: 'remove_light', payload: { lightId: light.id } }, 'user')}
+              className="rounded px-1.5 py-0.5 text-[10px] text-red-400 hover:bg-red-950/60"
+            >
+              ✕
+            </button>
+          </div>
+          <label className="flex items-center justify-between text-[10px] text-zinc-400">
+            <span className="uppercase">Color</span>
+            <input
+              type="color"
+              value={light.color}
+              onChange={(e) =>
+                applyCommand(
+                  { action: 'set_lighting', payload: { lightId: light.id, color: e.target.value } },
+                  'user',
+                )
+              }
+              className="h-5 w-10 cursor-pointer rounded border border-zinc-700 bg-transparent"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-[10px] text-zinc-400">
+            <span className="w-16 shrink-0 uppercase">Intensity</span>
+            <input
+              type="range"
+              min={0}
+              max={10}
+              step={0.1}
+              value={light.intensity}
+              onChange={(e) =>
+                applyCommand(
+                  { action: 'set_lighting', payload: { lightId: light.id, intensity: Number(e.target.value) } },
+                  'user',
+                )
+              }
+              className="flex-1"
+            />
+            <span className="w-8 shrink-0 text-right font-mono">{light.intensity.toFixed(1)}</span>
+          </label>
+          <label className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+            <input
+              type="checkbox"
+              checked={light.castShadow}
+              onChange={(e) =>
+                applyCommand(
+                  { action: 'set_lighting', payload: { lightId: light.id, castShadow: e.target.checked } },
+                  'user',
+                )
+              }
+            />
+            <span className="uppercase">Cast shadow</span>
+          </label>
+        </div>
+      ))}
+
+      <div className="flex flex-wrap gap-1 pt-1">
+        {LIGHT_TYPES.map((type) => (
+          <button
+            key={type}
+            type="button"
+            onClick={() =>
+              applyCommand(
+                {
+                  action: 'add_light',
+                  payload: {
+                    name: `${type[0].toUpperCase()}${type.slice(1)} Light`,
+                    type,
+                    position: { x: 2, y: 4, z: 2 },
+                  },
+                },
+                'user',
+              )
+            }
+            className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+          >
+            + {type}
+          </button>
+        ))}
+      </div>
+    </Section>
+  )
+}
+
+export function Properties() {
+  const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
+
+  return (
+    <div className="flex h-full flex-col overflow-y-auto">
+      <h2 className="shrink-0 border-b border-zinc-800 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
+        Properties
+      </h2>
+      {selectedObjectId ? (
+        <ObjectProperties objectId={selectedObjectId} />
+      ) : (
+        <p className="px-3 py-2 text-xs text-zinc-500">Select an object to edit its properties.</p>
+      )}
+      <LightingSection />
+    </div>
+  )
+}

@@ -1,18 +1,9 @@
+import { AssetLibrary } from './panels/AssetLibrary.tsx'
 import { ChatPanel } from './panels/ChatPanel.tsx'
 import { Outliner } from './panels/Outliner.tsx'
+import { Properties } from './panels/Properties.tsx'
 import { Timeline } from './timeline/Timeline.tsx'
 import { Viewport } from './viewport/Viewport.tsx'
-
-function PanelPlaceholder({ title }: { title: string }) {
-  return (
-    <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3 text-xs text-zinc-400">
-      <h2 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-        {title}
-      </h2>
-      <p className="text-zinc-500">Coming soon.</p>
-    </div>
-  )
-}
 
 function App() {
   return (
@@ -35,8 +26,13 @@ function App() {
           <Viewport />
         </main>
 
-        <aside className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-900">
-          <PanelPlaceholder title="Properties / Assets" />
+        <aside className="flex w-72 shrink-0 flex-col border-l border-zinc-800 bg-zinc-900">
+          <div className="h-1/2 min-h-[10rem] shrink-0 overflow-y-auto border-b border-zinc-800">
+            <Properties />
+          </div>
+          <div className="min-h-0 flex-1">
+            <AssetLibrary />
+          </div>
         </aside>
       </div>
 
