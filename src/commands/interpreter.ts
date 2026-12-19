@@ -228,6 +228,28 @@ function applyAction(scene: Scene, action: CommandAction, payload: unknown): Sce
       }
     }
 
+    case 'set_audio': {
+      const p = payload as CommandPayloadMap['set_audio']
+      const existing = p.id ? scene.audio.find((a) => a.id === p.id) : undefined
+      const track = {
+        id: existing?.id ?? p.id ?? genId('audio'),
+        name: p.name,
+        assetRef: p.assetRef ?? existing?.assetRef,
+        src: p.src,
+        startFrame: p.startFrame ?? existing?.startFrame ?? 0,
+        durationFrames: p.durationFrames,
+        volume: p.volume ?? existing?.volume ?? 1,
+        muted: p.muted ?? existing?.muted ?? false,
+      }
+      const without = scene.audio.filter((a) => a.id !== track.id)
+      return { ...scene, audio: [...without, track] }
+    }
+
+    case 'remove_audio': {
+      const p = payload as CommandPayloadMap['remove_audio']
+      return { ...scene, audio: scene.audio.filter((a) => a.id !== p.audioId) }
+    }
+
     case 'release_lock': {
       const p = payload as CommandPayloadMap['release_lock']
       return {

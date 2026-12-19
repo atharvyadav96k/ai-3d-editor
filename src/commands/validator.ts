@@ -121,6 +121,37 @@ function checkBounds(scene: Scene, position: Vector3, label: string): Validation
   ]
 }
 
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
+
+function checkColor(value: unknown, label: string): ValidationError[] {
+  if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) {
+    return [
+      err(
+        'range',
+        `${label} color "${String(value)}" is not a valid hex color.`,
+        'Use a hex color string like "#ff8800" or "#f80".',
+        value,
+      ),
+    ]
+  }
+  return []
+}
+
+function checkUnitRange(value: number | undefined, label: string): ValidationError[] {
+  if (value === undefined) return []
+  if (Number.isNaN(value) || value < 0 || value > 1) {
+    return [
+      err(
+        'range',
+        `${label} ${value} is outside the valid range [0, 1].`,
+        `Use a ${label.toLowerCase()} value between 0 and 1.`,
+        value,
+      ),
+    ]
+  }
+  return []
+}
+
 function checkScalePhysics(scale: Vector3, label: string): ValidationError[] {
   if (scale.x > 0 && scale.y > 0 && scale.z > 0) return []
   return [
@@ -205,16 +236,20 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
       const p = payload as unknown as CommandPayloadMap['add_object']
       if (p.scale) errors.push(...checkScalePhysics(p.scale, `"${p.name}"`))
       if (p.position) errors.push(...checkBounds(scene, p.position, `"${p.name}"`))
-      if (p.material?.opacity !== undefined && (p.material.opacity < 0 || p.material.opacity > 1)) {
+      if (p.type === 'asset' && !p.assetRef) {
         errors.push(
           err(
-            'range',
-            `Opacity ${p.material.opacity} is outside the valid range [0, 1].`,
-            'Use an opacity value between 0 and 1.',
-            p.material.opacity,
+            'reference',
+            `"${p.name}" has type "asset" but no assetRef.`,
+            'Provide assetRef pointing at an imported asset library entry.',
           ),
         )
       }
+      errors.push(...checkUnitRange(p.material?.opacity, 'Opacity'))
+      errors.push(...checkUnitRange(p.material?.metalness, 'Metalness'))
+      errors.push(...checkUnitRange(p.material?.roughness, 'Roughness'))
+      if (p.material?.color !== undefined) errors.push(...checkColor(p.material.color, `"${p.name}"`))
+      if (p.material?.emissive !== undefined) errors.push(...checkColor(p.material.emissive, `"${p.name}" emissive`))
       // A new object can collide with an existing one just as much as a
       // moved/scaled one can — run the same AABB check against a candidate
       // built from the payload (falling back to schema defaults for any
@@ -272,18 +307,11 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
           ),
         )
       }
-      if (p.property === 'opacity') {
-        const value = Number(p.value)
-        if (Number.isNaN(value) || value < 0 || value > 1) {
-          errors.push(
-            err(
-              'range',
-              `Opacity ${p.value} is outside the valid range [0, 1].`,
-              'Use an opacity value between 0 and 1.',
-              p.value,
-            ),
-          )
-        }
+      if (p.property === 'opacity' || p.property === 'metalness' || p.property === 'roughness') {
+        errors.push(...checkUnitRange(Number(p.value), p.property[0].toUpperCase() + p.property.slice(1)))
+      }
+      if (p.property === 'color' || p.property === 'emissive') {
+        errors.push(...checkColor(p.value, `"${obj.name}" ${p.property}`))
       }
       return errors
     }
@@ -352,6 +380,7 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
           err('range', `Light intensity ${p.intensity} must be >= 0.`, 'Use a non-negative intensity.', p.intensity),
         )
       }
+      if (p.color !== undefined) errors.push(...checkColor(p.color, `"${p.name}"`))
       return errors
     }
 
@@ -373,6 +402,106 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
           err('range', `Light intensity ${p.intensity} must be >= 0.`, 'Use a non-negative intensity.', p.intensity),
         )
       }
+      if (p.color !== undefined) {
+        const light = scene.lights.find((l) => l.id === p.lightId)
+        errors.push(...checkColor(p.color, `"${light?.name ?? p.lightId}"`))
+      }
+      return errors
+    }
+
+    case 'set_camera_path': {
+      const p = payload as unknown as CommandPayloadMap['set_camera_path']
+      const frames = p.frames
+      if (!Array.isArray(frames) || frames.length !== 2 || frames.some((f) => typeof f !== 'number')) {
+        errors.push(
+          err(
+            'range',
+            `Camera path frames must be a [start, end] pair of numbers.`,
+            'Provide frames as e.g. [0, 90].',
+            frames,
+          ),
+        )
+      } else {
+        const [start, end] = frames
+        if (start < 0 || end > scene.settings.totalFrames) {
+          errors.push(
+            err(
+              'range',
+              `Camera path frame range [${start}, ${end}] is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+              `Use frames within [0, ${scene.settings.totalFrames}], or extend totalFrames with set_scene_settings.`,
+              frames,
+            ),
+          )
+        }
+        if (start >= end) {
+          errors.push(
+            err(
+              'range',
+              `Camera path start frame (${start}) must be strictly before its end frame (${end}).`,
+              'Use a start frame strictly less than the end frame.',
+              frames,
+            ),
+          )
+        }
+      }
+
+      const validShapes = ['line', 'circle', 'arc', 'rectangle']
+      if (!validShapes.includes(p.shape)) {
+        errors.push(
+          err(
+            'range',
+            `Unknown camera path shape "${p.shape}".`,
+            `Use one of: ${validShapes.join(', ')}.`,
+            p.shape,
+          ),
+        )
+      } else if (p.params) {
+        if ((p.shape === 'circle' || p.shape === 'arc') && p.params.radius !== undefined && p.params.radius <= 0) {
+          errors.push(
+            err(
+              'physics',
+              `Camera path radius ${p.params.radius} must be > 0.`,
+              'Use a positive radius.',
+              p.params.radius,
+            ),
+          )
+        }
+        if (p.shape === 'rectangle') {
+          if (p.params.width !== undefined && p.params.width <= 0) {
+            errors.push(
+              err('physics', `Camera path width ${p.params.width} must be > 0.`, 'Use a positive width.', p.params.width),
+            )
+          }
+          if (p.params.depth !== undefined && p.params.depth <= 0) {
+            errors.push(
+              err('physics', `Camera path depth ${p.params.depth} must be > 0.`, 'Use a positive depth.', p.params.depth),
+            )
+          }
+        }
+      }
+
+      const validOrientations = ['path-aligned', 'look-at', 'fixed', 'free']
+      if (!validOrientations.includes(p.orientationMode)) {
+        errors.push(
+          err(
+            'range',
+            `Unknown orientation mode "${p.orientationMode}".`,
+            `Use one of: ${validOrientations.join(', ')}.`,
+            p.orientationMode,
+          ),
+        )
+      }
+
+      if (typeof p.lookAt === 'string' && !findObject(scene, p.lookAt)) {
+        errors.push(
+          err(
+            'reference',
+            `No object with id "${p.lookAt}" to look at.`,
+            'Check the object id against the scene state, or pass a {x,y,z} literal instead.',
+          ),
+        )
+      }
+
       return errors
     }
 
@@ -401,6 +530,51 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
       const p = payload as unknown as CommandPayloadMap['release_lock']
       if (!findObject(scene, p.objectId)) {
         return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      return errors
+    }
+
+    case 'set_audio': {
+      const p = payload as unknown as CommandPayloadMap['set_audio']
+      if (p.id && !scene.audio.some((a) => a.id === p.id)) {
+        errors.push(
+          err(
+            'reference',
+            `No audio track with id "${p.id}" to update.`,
+            'Omit "id" to add a new track, or check the id against scene.audio.',
+          ),
+        )
+      }
+      if (!p.src) {
+        errors.push(err('reference', 'Audio track is missing "src".', 'Provide a decoded audio data/object URL as "src".'))
+      }
+      if (p.startFrame !== undefined && (p.startFrame < 0 || p.startFrame > scene.settings.totalFrames)) {
+        errors.push(
+          err(
+            'range',
+            `Audio start frame ${p.startFrame} is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+            `Use a frame between 0 and ${scene.settings.totalFrames}.`,
+            p.startFrame,
+          ),
+        )
+      }
+      if (p.durationFrames !== undefined && p.durationFrames <= 0) {
+        errors.push(
+          err('range', `Audio durationFrames ${p.durationFrames} must be > 0.`, 'Use a positive frame count.', p.durationFrames),
+        )
+      }
+      if (p.volume !== undefined && (p.volume < 0 || p.volume > 1)) {
+        errors.push(
+          err('range', `Audio volume ${p.volume} is outside the valid range [0, 1].`, 'Use a volume between 0 and 1.', p.volume),
+        )
+      }
+      return errors
+    }
+
+    case 'remove_audio': {
+      const p = payload as unknown as CommandPayloadMap['remove_audio']
+      if (!scene.audio.some((a) => a.id === p.audioId)) {
+        return [err('reference', `No audio track with id "${p.audioId}".`, 'Check the audio track id against the scene state.')]
       }
       return errors
     }

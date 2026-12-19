@@ -133,6 +133,23 @@ export interface ReleaseLockPayload {
   property: LockableProperty
 }
 
+export interface SetAudioPayload {
+  /** Omit to add a new track; pass an existing track's id to update it in place. */
+  id?: string
+  name: string
+  /** Data URL (or session object URL) for the decoded audio file. */
+  src: string
+  startFrame?: number
+  durationFrames: number
+  volume?: number
+  muted?: boolean
+  assetRef?: string
+}
+
+export interface RemoveAudioPayload {
+  audioId: string
+}
+
 export interface CommandPayloadMap {
   add_object: AddObjectPayload
   remove_object: RemoveObjectPayload
@@ -153,6 +170,8 @@ export interface CommandPayloadMap {
   add_animation_preset: AddAnimationPresetPayload
   set_scene_settings: SetSceneSettingsPayload
   release_lock: ReleaseLockPayload
+  set_audio: SetAudioPayload
+  remove_audio: RemoveAudioPayload
 }
 
 export type CommandAction = keyof CommandPayloadMap
@@ -177,6 +196,8 @@ export const COMMAND_ACTIONS: CommandAction[] = [
   'add_animation_preset',
   'set_scene_settings',
   'release_lock',
+  'set_audio',
+  'remove_audio',
 ]
 
 /** A typed command the interpreter can apply, before it's stamped with id/timestamp/source. */

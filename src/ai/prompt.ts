@@ -32,7 +32,7 @@ export const SCENE_SCHEMA_DOC = `Scene JSON shape:
   lights: [ { id, name, type: 'ambient'|'directional'|'point'|'spot', color, intensity, position, target?, castShadow } ],
   camera: { position, target, lens, near, far },
   cameraPaths: [ { id, shape: 'line'|'circle'|'arc'|'rectangle', params, frames:[start,end], lookAt?, orientationMode } ],
-  audio: [ { id, name, assetRef, startFrame, durationFrames, volume } ],
+  audio: [ { id, name, assetRef?, src, startFrame, durationFrames, volume, muted } ],
   commandLog: [ { id, source: 'user'|'claude', timestamp, action, payload } ],
   locks: [ { objectId, property, by: 'user', at } ]
 }`
@@ -40,25 +40,42 @@ export const SCENE_SCHEMA_DOC = `Scene JSON shape:
 /** Payload shape for each command, written by hand since TS types erase at runtime. */
 export const COMMAND_VOCABULARY_DOC = `Command vocabulary — every scene mutation MUST be one of these actions, with a payload matching the shape shown. Never invent a new action name.
 
-- add_object        { id?, name, type: 'box'|'sphere'|'cylinder'|'plane'|'asset', assetRef?, position?, rotation?, scale?, material?: Partial<Material>, parent? }
+Asset library note: imported models/images/audio (src/assets/import.ts) live in a client-side asset registry outside the Scene JSON, keyed by an asset id. Only reference an asset id that the environment scan or scene context has told you exists (e.g. from an "Imported assets" list) — never invent one.
+
+- add_object        { id?, name, type: 'box'|'sphere'|'cylinder'|'plane'|'asset', assetRef? (required when type:'asset' — must name an id already present in the asset library, e.g. from a prior import), position?, rotation?, scale?, material?: Partial<Material>, parent? }
+    Material fields: color/emissive are hex strings like "#ff8800" (3 or 6 hex digits); metalness/roughness/opacity are numbers in [0, 1]; map is an asset library id for a texture (from an imported image), not a URL.
 - remove_object      { objectId }
 - move_object        { objectId, position: {x,y,z} }
 - rotate_object      { objectId, rotation: {x,y,z} }
 - scale_object       { objectId, scale: {x,y,z} }
 - set_property       { objectId, property: 'color'|'metalness'|'roughness'|'opacity'|'emissive'|'map'|'name', value }
+    color/emissive values must be hex color strings; metalness/roughness/opacity must be numbers in [0, 1]; map must be an asset library id.
 - set_keyframe       { objectId, frame, properties: Partial<{position,rotation,scale,color,opacity,metalness,roughness,emissive}>, interpolation? }
 - delete_keyframe    { objectId, frame }
 - move_camera        { position?, target?, lens? }
 - set_camera_keyframe{ frame, position?, target?, lens?, interpolation? }
 - set_camera_path    { id?, shape: 'line'|'circle'|'arc'|'rectangle', params, frames:[start,end], lookAt?, orientationMode: 'path-aligned'|'look-at'|'fixed'|'free' }
+    params by shape — only pass the fields for the chosen shape:
+      line:      { start:{x,y,z}, end:{x,y,z} }
+      circle:    { center:{x,y,z}, radius, axis?:'x'|'y'|'z' (orbit plane normal, default 'y' = horizontal orbit), startAngle? (radians, default 0), endAngle? (radians, default 2*PI — a full loop) }
+      arc:       same fields as circle, but pass startAngle/endAngle for a partial sweep (e.g. 0 to PI for a half circle) instead of relying on the full-loop default
+      rectangle: { center:{x,y,z}, width, depth } — perimeter in the horizontal plane at center.y, at constant speed
+    orientationMode:
+      'path-aligned' — camera faces its direction of travel (flythroughs)
+      'look-at'      — camera always faces lookAt, which may be a {x,y,z} point OR an existing object's id (e.g. orbiting a ball: lookAt = that ball's objectId)
+      'fixed'/'free' — camera keeps the scene's current static look target; no reorientation
+    frames:[start,end] is the inclusive frame range (within [0, settings.totalFrames]) during which the path drives the camera; outside that range the camera reverts to its free/manual position/target. start must be strictly less than end.
+    Example — "orbit the ball over 5 seconds" at 30fps starting from the current frame F: { shape:'circle', params:{ center: <ball position>, radius: 4, axis:'y' }, frames:[F, F+150], lookAt: '<ball objectId>', orientationMode:'look-at' }
 - clear_camera_path  { pathId }
-- add_light          { id?, name, type: 'ambient'|'directional'|'point'|'spot', color?, intensity?, position?, target?, castShadow? }
+- add_light          { id?, name, type: 'ambient'|'directional'|'point'|'spot', color?, intensity?, position?, target?, castShadow? } — color must be a hex string; intensity must be >= 0.
 - remove_light       { lightId }
-- set_lighting       { lightId, color?, intensity?, position?, target?, castShadow? }
+- set_lighting       { lightId, color?, intensity?, position?, target?, castShadow? } — same color/intensity constraints as add_light.
 - set_backdrop       { color?, environment? }
 - add_animation_preset{ objectId, preset, startFrame, endFrame, params? }
 - set_scene_settings { fps?, totalFrames?, resolution?, bounds? }
 - release_lock       { objectId, property }
+- set_audio          { id?, name, src, startFrame?, durationFrames, volume?, muted?, assetRef? } (id omitted adds a track, id given updates it; v1 keeps a single audio track)
+- remove_audio       { audioId }
 
 Valid action names: ${COMMAND_ACTIONS.join(', ')}.`
 

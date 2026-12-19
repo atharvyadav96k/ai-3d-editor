@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AudioTrack } from '../audio/AudioTrack.tsx'
 import { useSceneStore } from '../scene/store.ts'
 import { usePlaybackStore } from './playback.ts'
 import { Track, type SelectedKeyframe } from './Track.tsx'
@@ -218,6 +219,8 @@ export function Timeline() {
               </span>
             </div>
           </div>
+
+          <AudioTrack pixelsPerFrame={PIXELS_PER_FRAME} totalFrames={totalFrames} />
         </div>
 
         <div

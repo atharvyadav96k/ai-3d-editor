@@ -156,10 +156,17 @@ export interface CameraPath {
 export interface AudioTrack {
   id: string
   name: string
-  assetRef: string
+  /** Reference into an asset library entry, once one exists (future phase). */
+  assetRef?: string
+  /** Playable audio source for the imported file — a data URL (persists with
+   * the project JSON) or an object URL for the current session. */
+  src: string
+  /** Frame at which the track starts playing (frame 0 of the timeline by default). */
   startFrame: number
   durationFrames: number
+  /** Linear gain, 0–1. */
   volume: number
+  muted: boolean
 }
 
 export type CommandSource = 'user' | 'claude'
