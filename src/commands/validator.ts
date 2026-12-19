@@ -215,6 +215,36 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
           ),
         )
       }
+      // A new object can collide with an existing one just as much as a
+      // moved/scaled one can — run the same AABB check against a candidate
+      // built from the payload (falling back to schema defaults for any
+      // transform field the payload omits, matching what the interpreter
+      // will actually create).
+      if (errors.every((e) => e.error_type !== 'physics')) {
+        const candidate: SceneObject = {
+          id: p.id ?? '__pending_add__',
+          name: p.name,
+          type: p.type,
+          assetRef: p.assetRef,
+          transform: {
+            position: p.position ?? { x: 0, y: 0, z: 0 },
+            rotation: p.rotation ?? { x: 0, y: 0, z: 0 },
+            scale: p.scale ?? { x: 1, y: 1, z: 1 },
+          },
+          material: {
+            color: p.material?.color ?? '#8888ff',
+            metalness: p.material?.metalness ?? 0.1,
+            roughness: p.material?.roughness ?? 0.7,
+            opacity: p.material?.opacity ?? 1,
+            emissive: p.material?.emissive ?? '#000000',
+            map: p.material?.map,
+          },
+          keyframes: [],
+          inferredRole: 'unknown',
+          parent: p.parent,
+        }
+        errors.push(...checkCollision(scene, candidate))
+      }
       return errors
     }
 

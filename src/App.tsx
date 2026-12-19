@@ -1,3 +1,5 @@
+import { ChatPanel } from './panels/ChatPanel.tsx'
+import { Outliner } from './panels/Outliner.tsx'
 import { Timeline } from './timeline/Timeline.tsx'
 import { Viewport } from './viewport/Viewport.tsx'
 
@@ -20,8 +22,13 @@ function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="w-64 shrink-0 border-r border-zinc-800 bg-zinc-900">
-          <PanelPlaceholder title="Outliner / Chat" />
+        <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900">
+          <div className="h-1/3 min-h-[8rem] shrink-0 border-b border-zinc-800">
+            <Outliner />
+          </div>
+          <div className="min-h-0 flex-1">
+            <ChatPanel />
+          </div>
         </aside>
 
         <main className="relative min-w-0 flex-1 bg-zinc-950">

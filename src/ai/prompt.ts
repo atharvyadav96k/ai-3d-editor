@@ -9,6 +9,7 @@
  * tsconfig.app.json) and `server/` (run directly by `tsx`).
  */
 import { COMMAND_ACTIONS } from '../commands/types.ts'
+import type { ValidationError } from '../commands/validator.ts'
 
 /** Coordinate system + units documentation, mirrors src/scene/schema.ts. */
 export const COORDINATE_SYSTEM_DOC = `Coordinate system:
@@ -90,5 +91,37 @@ export function buildRepairInstruction(badText: string, parseError: string): str
     badText,
     '---',
     'Respond again with ONLY a single valid JSON object of the exact shape { "commands": [...], "reasoning": "..." }. No markdown fences, no commentary, no text before or after the JSON.',
+  ].join('\n\n')
+}
+
+/**
+ * Instruction used by the retry loop (src/ai/retryLoop.ts) when one or more
+ * commands in a batch failed validation. The whole batch was rolled back
+ * (atomic apply), so the scene state Claude sees next is unchanged from
+ * before the attempt — Claude should propose a corrected command set for
+ * the *original* request, not just patch the failing command in isolation.
+ */
+export function buildValidationRetryInstruction(
+  originalPrompt: string,
+  previousReasoning: string,
+  errors: ValidationError[],
+  attempt: number,
+  maxAttempts: number,
+): string {
+  const errorList = errors
+    .map(
+      (e, i) =>
+        `${i + 1}. [${e.error_type}] ${e.message} Suggestion: ${e.suggestion}${
+          e.current !== undefined ? ` (current: ${JSON.stringify(e.current)})` : ''
+        }`,
+    )
+    .join('\n')
+
+  return [
+    `Retry ${attempt} of ${maxAttempts}: your previous command batch for this request was rejected by the scene validator and NONE of it was applied (atomic rollback) — the scene is unchanged from before your last attempt.`,
+    `Original user request:\n${originalPrompt}`,
+    `Your previous reasoning was:\n${previousReasoning || '(none given)'}`,
+    `Validation errors:\n${errorList}`,
+    'Propose a corrected, complete command batch that fulfills the original request while resolving every error above (e.g. choose a non-colliding position, stay within bounds, respect locks, or ask to release a lock via release_lock). Respond with ONLY the JSON object { "commands": [...], "reasoning": "..." } as instructed in the system prompt.',
   ].join('\n\n')
 }

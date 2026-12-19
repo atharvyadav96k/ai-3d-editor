@@ -98,6 +98,10 @@ interface SceneStore {
   ) => ApplyResult
   loadScene: (scene: Scene) => void
   resetDemoScene: () => void
+  /** Restores a previously-snapshotted scene verbatim (used by the AI retry
+   * loop to roll back a partially-applied command batch). Unlike
+   * `loadScene`, this does not reset `selectedObjectId`/`currentFrame`. */
+  restoreScene: (scene: Scene) => void
 }
 
 export const useSceneStore = create<SceneStore>((set, get) => ({
@@ -127,6 +131,8 @@ export const useSceneStore = create<SceneStore>((set, get) => ({
   },
 
   loadScene: (scene) => set({ scene, selectedObjectId: null, currentFrame: 0, lastError: null }),
+
+  restoreScene: (scene) => set({ scene, lastError: null }),
 
   resetDemoScene: () => set({ scene: createDemoScene(), selectedObjectId: null, currentFrame: 0 }),
 }))
