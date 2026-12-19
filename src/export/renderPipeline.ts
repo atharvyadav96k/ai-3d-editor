@@ -39,6 +39,7 @@
  */
 import * as THREE from 'three'
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer'
+import { SkeletonUtils } from 'three-stdlib'
 import { useAssetStore } from '../assets/import.ts'
 import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { Light, Scene, SceneObject } from '../scene/schema.ts'
@@ -177,14 +178,36 @@ interface ObjectRig {
   object: SceneObject
   node: THREE.Object3D
   mesh?: THREE.Mesh
+  mixer?: THREE.AnimationMixer
+  action?: THREE.AnimationAction
+  clip?: THREE.AnimationClip
 }
 
 function buildObjectRig(object: SceneObject): ObjectRig {
   if (object.type === 'asset') {
     const record = object.assetRef ? useAssetStore.getState().assets[object.assetRef] : undefined
     if (record?.object3d) {
-      const node = record.object3d.clone(true)
-      return { object, node }
+      // Plain Object3D.clone() does NOT retarget skinned meshes' bone
+      // bindings onto the cloned skeleton (they'd keep pointing at the
+      // ORIGINAL bones) — SkeletonUtils.clone is the version that handles
+      // that correctly, same as the live viewport's AssetObject uses.
+      const node = SkeletonUtils.clone(record.object3d) as THREE.Object3D
+      const rig: ObjectRig = { object, node }
+      if (object.animation) {
+        const clipSource = object.animation.clipAssetRef
+          ? useAssetStore.getState().assets[object.animation.clipAssetRef]
+          : record
+        const clip = clipSource?.animations?.find((c) => c.name === object.animation!.clipName)
+        if (clip) {
+          const mixer = new THREE.AnimationMixer(node)
+          const action = mixer.clipAction(clip)
+          action.play()
+          rig.mixer = mixer
+          rig.action = action
+          rig.clip = clip
+        }
+      }
+      return rig
     }
     // Asset missing from this session's registry — render a placeholder box
     // (matches AssetObject's fallback in viewport/SceneObjects.tsx) rather
@@ -232,6 +255,24 @@ function applyRigState(rig: ObjectRig, scene: Scene, frame: number) {
     rig.mesh.material.color.set(resolved.color)
     rig.mesh.material.opacity = resolved.opacity
     rig.mesh.material.transparent = resolved.opacity < 1
+  }
+
+  // Rigged animation — mirrors viewport/useRigAnimation.ts's math exactly,
+  // but driven directly by the frame being rendered (export has no r3f
+  // useFrame loop) so the exported video shows the same pose the live
+  // editor would at this frame, including when scrubbed/looped/clamped.
+  if (rig.mixer && rig.action && rig.clip && rig.object.animation) {
+    const anim = rig.object.animation
+    const fps = scene.settings.fps || 30
+    const elapsedSeconds = ((frame - anim.startFrame) / fps) * (anim.speed || 1)
+    const duration = rig.clip.duration || 1
+    let t: number
+    if (elapsedSeconds < 0) t = 0
+    else if (anim.loop) t = elapsedSeconds % duration
+    else t = Math.min(elapsedSeconds, duration)
+    rig.action.setLoop(anim.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity)
+    rig.action.clampWhenFinished = !anim.loop
+    rig.mixer.setTime(t)
   }
 }
 

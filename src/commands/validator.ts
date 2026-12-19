@@ -563,6 +563,51 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
       return errors
     }
 
+    case 'set_animation': {
+      const p = payload as unknown as CommandPayloadMap['set_animation']
+      const obj = findObject(scene, p.objectId)
+      if (!obj) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      if (!p.clipName) {
+        errors.push(
+          err('reference', 'set_animation is missing "clipName".', 'Name the animation clip to play — see the imported assets list for available clip names.'),
+        )
+      }
+      if (isLockedForClaude(scene, source, p.objectId, 'animation')) {
+        errors.push(
+          err(
+            'user-lock',
+            `Animation on "${obj.name}" is locked by the user.`,
+            'Ask the user to confirm an override, or send release_lock first.',
+            { objectId: p.objectId, property: 'animation' },
+          ),
+        )
+      }
+      if (p.startFrame !== undefined && (p.startFrame < 0 || p.startFrame > scene.settings.totalFrames)) {
+        errors.push(
+          err(
+            'range',
+            `Animation start frame ${p.startFrame} is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+            `Use a frame between 0 and ${scene.settings.totalFrames}.`,
+            p.startFrame,
+          ),
+        )
+      }
+      if (p.speed !== undefined && p.speed <= 0) {
+        errors.push(err('range', `Animation speed ${p.speed} must be > 0.`, 'Use a positive speed multiplier (1 = normal).', p.speed))
+      }
+      return errors
+    }
+
+    case 'clear_animation': {
+      const p = payload as unknown as CommandPayloadMap['clear_animation']
+      if (!findObject(scene, p.objectId)) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      return errors
+    }
+
     case 'set_audio': {
       const p = payload as unknown as CommandPayloadMap['set_audio']
       if (p.id && !scene.audio.some((a) => a.id === p.id)) {

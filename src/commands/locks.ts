@@ -66,6 +66,10 @@ export function locksAfterCommand(scene: Scene, command: Command): Lock[] {
       const p = payload as unknown as CommandPayloadMap['set_keyframe']
       return upsertLock(scene.locks, p.objectId, `keyframe:${p.frame}`, timestamp)
     }
+    case 'set_animation': {
+      const p = payload as unknown as CommandPayloadMap['set_animation']
+      return upsertLock(scene.locks, p.objectId, 'animation', timestamp)
+    }
     default:
       return scene.locks
   }

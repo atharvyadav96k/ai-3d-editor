@@ -12,6 +12,7 @@ import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors
 import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
 import { clearPaintCanvas, ensurePaintTexture, getPaintCanvas } from '../paint/paintCanvas.ts'
 import { usePaintStore } from '../paint/paintStore.ts'
+import { useAssetStore } from '../assets/import.ts'
 
 function NumberField({
   label,
@@ -196,6 +197,136 @@ function TexturePaintSection({ objectId, baseColor }: { objectId: string; baseCo
   )
 }
 
+/**
+ * Rigged/skinned animation — Blender/game-engine style bone animation,
+ * distinct from the position/rotation/scale Keyframe system the rest of
+ * Properties edits. Only meaningful for `type: 'asset'` objects (a
+ * primitive has no skeleton). Lets the user pick a clip baked into the
+ * object's own model, or one from a different imported asset entirely
+ * (e.g. a Mixamo "without skin" animation file) — the latter only looks
+ * right when both share bone names, which is the case when both came from
+ * Mixamo for the same character.
+ */
+function RigAnimationSection({ objectId }: { objectId: string }) {
+  const applyCommand = useSceneStore((s) => s.applyCommand)
+  const object = useSceneStore((s) => s.scene.objects.find((o) => o.id === objectId))
+  const assets = useAssetStore((s) => s.assets)
+
+  if (!object) return null
+  const animatableAssets = Object.values(assets).filter((a) => a.kind === 'model' && a.animations && a.animations.length > 0)
+  if (animatableAssets.length === 0) return null
+
+  const animation = object.animation
+  const clipSourceId = animation?.clipAssetRef ?? object.assetRef ?? ''
+  const clipSourceAsset = assets[clipSourceId]
+  const clipsForSource = clipSourceAsset?.animations ?? []
+
+  const commit = (fields: Partial<{ clipAssetRef: string; clipName: string; startFrame: number; speed: number; loop: boolean }>) => {
+    const nextClipAssetRef = fields.clipAssetRef ?? animation?.clipAssetRef
+    const nextClipName = fields.clipName ?? animation?.clipName ?? clipsForSource[0]?.name
+    if (!nextClipName) return
+    applyCommand(
+      {
+        action: 'set_animation',
+        payload: {
+          objectId,
+          clipAssetRef: nextClipAssetRef === object.assetRef ? undefined : nextClipAssetRef,
+          clipName: nextClipName,
+          startFrame: fields.startFrame ?? animation?.startFrame ?? 0,
+          speed: fields.speed ?? animation?.speed ?? 1,
+          loop: fields.loop ?? animation?.loop ?? true,
+        },
+      },
+      'user',
+    )
+  }
+
+  return (
+    <Section title="Rigged Animation">
+      <label className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+        <span className="uppercase">Source</span>
+        <select
+          value={clipSourceId}
+          onChange={(e) => {
+            const src = assets[e.target.value]
+            commit({ clipAssetRef: e.target.value, clipName: src?.animations?.[0]?.name })
+          }}
+          className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-right text-[10px] text-zinc-100"
+        >
+          {object.assetRef && assets[object.assetRef]?.animations && assets[object.assetRef]!.animations!.length > 0 && (
+            <option value={object.assetRef}>{assets[object.assetRef]?.name} (own model)</option>
+          )}
+          {animatableAssets
+            .filter((a) => a.id !== object.assetRef)
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+        <span className="uppercase">Clip</span>
+        <select
+          value={animation?.clipName ?? ''}
+          onChange={(e) => commit({ clipName: e.target.value })}
+          className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-right text-[10px] text-zinc-100"
+        >
+          {!animation && <option value="">— none —</option>}
+          {clipsForSource.map((c) => (
+            <option key={c.name} value={c.name}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {animation && (
+        <>
+          <NumberField label="start" value={animation.startFrame} step={1} onCommit={(v) => commit({ startFrame: v })} />
+          <label className="flex items-center gap-2 text-[10px] text-zinc-400">
+            <span className="w-16 shrink-0 uppercase">Speed</span>
+            <input
+              type="range"
+              min={0.1}
+              max={3}
+              step={0.1}
+              value={animation.speed}
+              onChange={(e) => commit({ speed: Number(e.target.value) })}
+              className="flex-1"
+            />
+            <span className="w-8 shrink-0 text-right font-mono">{animation.speed.toFixed(1)}</span>
+          </label>
+          <label className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+            <input
+              type="checkbox"
+              checked={animation.loop}
+              onChange={(e) => commit({ loop: e.target.checked })}
+              className="cursor-pointer"
+            />
+            <span className="uppercase">Loop</span>
+          </label>
+          <button
+            type="button"
+            onClick={() => applyCommand({ action: 'clear_animation', payload: { objectId } }, 'user')}
+            className="w-full rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+          >
+            Stop animation
+          </button>
+        </>
+      )}
+      {!animation && (
+        <button
+          type="button"
+          onClick={() => commit({})}
+          className="w-full rounded bg-sky-700 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-sky-600"
+        >
+          ▶ Play "{clipsForSource[0]?.name}"
+        </button>
+      )}
+    </Section>
+  )
+}
+
 function ObjectProperties({ objectId }: { objectId: string }) {
   const object = useSceneStore((s) => s.scene.objects.find((o) => o.id === objectId))
   const applyCommand = useSceneStore((s) => s.applyCommand)
@@ -311,6 +442,8 @@ function ObjectProperties({ objectId }: { objectId: string }) {
       </Section>
 
       <TexturePaintSection objectId={objectId} baseColor={material.color} />
+
+      {object.type === 'asset' && <RigAnimationSection objectId={objectId} />}
 
       {lastError && lastError.length > 0 && (
         <div className="mx-3 mt-2 rounded border border-red-800 bg-red-950/60 p-1.5 text-[10px] text-red-200">

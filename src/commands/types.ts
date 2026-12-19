@@ -154,6 +154,20 @@ export interface RemoveAudioPayload {
   audioId: string
 }
 
+export interface SetAnimationPayload {
+  objectId: string
+  /** Asset id the clip comes from. Omit to use the object's own assetRef. */
+  clipAssetRef?: string
+  clipName: string
+  startFrame?: number
+  speed?: number
+  loop?: boolean
+}
+
+export interface ClearAnimationPayload {
+  objectId: string
+}
+
 export interface CommandPayloadMap {
   add_object: AddObjectPayload
   remove_object: RemoveObjectPayload
@@ -177,6 +191,8 @@ export interface CommandPayloadMap {
   release_lock: ReleaseLockPayload
   set_audio: SetAudioPayload
   remove_audio: RemoveAudioPayload
+  set_animation: SetAnimationPayload
+  clear_animation: ClearAnimationPayload
 }
 
 export type CommandAction = keyof CommandPayloadMap
@@ -204,6 +220,8 @@ export const COMMAND_ACTIONS: CommandAction[] = [
   'release_lock',
   'set_audio',
   'remove_audio',
+  'set_animation',
+  'clear_animation',
 ]
 
 /** A typed command the interpreter can apply, before it's stamped with id/timestamp/source. */

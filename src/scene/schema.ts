@@ -81,6 +81,26 @@ export type InferredRole =
   | 'group'
   | 'unknown'
 
+/**
+ * Plays a rigged/skinned animation clip on this object (Blender/game-engine
+ * style character animation, as opposed to the position/rotation/scale
+ * Keyframe system above). `clipAssetRef` lets the clip come from a
+ * different asset than the object's own model — e.g. a Mixamo character
+ * model imported once, and several separately-downloaded Mixamo animation
+ * (skeleton-only) files applied to it, since they share bone names and so
+ * retarget onto the same skeleton without any remapping. When omitted, the
+ * clip is looked up on the object's own `assetRef` asset instead.
+ */
+export interface ObjectAnimation {
+  clipAssetRef?: string
+  clipName: string
+  /** Timeline frame at which the clip starts playing. */
+  startFrame: number
+  /** Playback speed multiplier; 1 = the clip's authored speed. */
+  speed: number
+  loop: boolean
+}
+
 export interface SceneObject {
   id: string
   name: string
@@ -93,6 +113,8 @@ export interface SceneObject {
   inferredRole: InferredRole
   /** Parent object id, for simple hierarchical grouping. */
   parent?: string
+  /** Rigged animation clip currently assigned to this object, if any. */
+  animation?: ObjectAnimation
 }
 
 export type LightType = 'ambient' | 'directional' | 'point' | 'spot'
@@ -200,6 +222,7 @@ export type LockableProperty =
   | 'material'
   | 'keyframes'
   | `keyframe:${number}`
+  | 'animation'
 
 export interface Lock {
   objectId: string

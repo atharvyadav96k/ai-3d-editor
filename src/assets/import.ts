@@ -6,7 +6,13 @@
  *
  * Supported:
  * - Models: .glb/.gltf (via GLTFLoader + DRACOLoader for compressed meshes),
- *   .obj (via OBJLoader). Produces a THREE.Group ready to render/clone.
+ *   .obj (via OBJLoader), .fbx (via FBXLoader — the format Mixamo exports;
+ *   both rigged characters and skeleton-only animation files use it).
+ *   Produces a THREE.Group ready to render/clone.
+ * - Rigged animation: .glb/.gltf/.fbx files that carry `AnimationClip`s
+ *   (a skinned character, or a Mixamo "without skin" animation-only
+ *   download) have them captured on the asset record's `animations` field
+ *   — see src/viewport/useRigAnimation.ts for how a SceneObject plays one.
  * - Images: become a blob-URL texture usable as a `Material.map`.
  * - Audio: minimal stub — we register the asset (name/url/duration-less)
  *   so a later agent's audio-track UI (`src/audio/`) can build on it. We do
@@ -17,6 +23,7 @@
 import { create } from 'zustand'
 import * as THREE from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
@@ -33,6 +40,14 @@ export interface AssetRecord {
   object3d?: THREE.Object3D
   /** Loaded texture (images only) — usable directly as a Material.map source. */
   texture?: THREE.Texture
+  /**
+   * Rigged animation clips carried by this file (models only), if any —
+   * from the model's own skeleton (a rigged character export) or a
+   * skeleton-only Mixamo "without skin" animation download. Track names
+   * are bone paths, so a clip here plays correctly on any object whose
+   * skeleton uses the same bone names, not just this asset's own object3d.
+   */
+  animations?: THREE.AnimationClip[]
   /** Rough on-disk size, for display. */
   sizeBytes: number
 }
@@ -81,25 +96,47 @@ export interface ImportResult {
   suggestedObjectName?: string
 }
 
-function loadGLTF(url: string): Promise<THREE.Object3D> {
+interface LoadedModel {
+  object3d: THREE.Object3D
+  animations: THREE.AnimationClip[]
+}
+
+function loadGLTF(url: string): Promise<LoadedModel> {
   return new Promise((resolve, reject) => {
     const loader = new GLTFLoader()
     loader.setDRACOLoader(getDracoLoader())
     loader.load(
       url,
-      (gltf) => resolve(gltf.scene),
+      (gltf) => resolve({ object3d: gltf.scene, animations: gltf.animations ?? [] }),
       undefined,
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
     )
   })
 }
 
-function loadOBJ(url: string): Promise<THREE.Object3D> {
+function loadOBJ(url: string): Promise<LoadedModel> {
   return new Promise((resolve, reject) => {
     const loader = new OBJLoader()
     loader.load(
       url,
-      (obj) => resolve(obj),
+      (obj) => resolve({ object3d: obj, animations: [] }),
+      undefined,
+      (err) => reject(err instanceof Error ? err : new Error(String(err))),
+    )
+  })
+}
+
+/**
+ * FBXLoader parses the whole file synchronously once its ArrayBuffer is
+ * fetched — unlike GLTFLoader/OBJLoader there's no streaming parse step, so
+ * wrapping `.load` (which still goes through its own fetch) is enough.
+ */
+function loadFBX(url: string): Promise<LoadedModel> {
+  return new Promise((resolve, reject) => {
+    const loader = new FBXLoader()
+    loader.load(
+      url,
+      (obj) => resolve({ object3d: obj, animations: obj.animations ?? [] }),
       undefined,
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
     )
@@ -196,7 +233,7 @@ function loadImageTexture(url: string): Promise<THREE.Texture> {
   })
 }
 
-const MODEL_EXTS = new Set(['glb', 'gltf', 'obj'])
+const MODEL_EXTS = new Set(['glb', 'gltf', 'obj', 'fbx'])
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'hdr'])
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac'])
 
@@ -211,13 +248,14 @@ export async function importFile(file: File): Promise<ImportResult> {
   const baseName = file.name.replace(/\.[^.]+$/, '') || file.name
 
   if (MODEL_EXTS.has(ext)) {
-    let object3d: THREE.Object3D
+    let loaded: LoadedModel
     try {
-      object3d = ext === 'obj' ? await loadOBJ(url) : await loadGLTF(url)
+      loaded = ext === 'obj' ? await loadOBJ(url) : ext === 'fbx' ? await loadFBX(url) : await loadGLTF(url)
     } catch (e) {
       URL.revokeObjectURL(url)
       throw new Error(`Failed to import "${file.name}": ${e instanceof Error ? e.message : String(e)}`)
     }
+    const { object3d, animations } = loaded
     object3d.traverse((node) => {
       if ((node as THREE.Mesh).isMesh) {
         const mesh = node as THREE.Mesh
@@ -231,6 +269,7 @@ export async function importFile(file: File): Promise<ImportResult> {
       kind: 'model',
       url,
       object3d,
+      animations: animations.length > 0 ? animations : undefined,
       sizeBytes: file.size,
     }
     useAssetStore.getState().addAsset(asset)

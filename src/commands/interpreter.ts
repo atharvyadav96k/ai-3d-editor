@@ -258,6 +258,28 @@ function applyAction(scene: Scene, action: CommandAction, payload: unknown): Sce
       return { ...scene, audio: scene.audio.filter((a) => a.id !== p.audioId) }
     }
 
+    case 'set_animation': {
+      const p = payload as CommandPayloadMap['set_animation']
+      return updateObject(scene, p.objectId, (o) => ({
+        ...o,
+        animation: {
+          clipAssetRef: p.clipAssetRef,
+          clipName: p.clipName,
+          startFrame: p.startFrame ?? o.animation?.startFrame ?? 0,
+          speed: p.speed ?? o.animation?.speed ?? 1,
+          loop: p.loop ?? o.animation?.loop ?? true,
+        },
+      }))
+    }
+
+    case 'clear_animation': {
+      const p = payload as CommandPayloadMap['clear_animation']
+      return updateObject(scene, p.objectId, (o) => {
+        const { animation: _animation, ...rest } = o
+        return rest as SceneObject
+      })
+    }
+
     case 'release_lock': {
       const p = payload as CommandPayloadMap['release_lock']
       return {

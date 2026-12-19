@@ -10,6 +10,7 @@
  * position and size relative to the rest of the scene.
  */
 import { getLocksForObject } from '../scene/selectors.ts'
+import { useAssetStore } from '../assets/import.ts'
 import type { InferredRole, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
 
 export interface AabbBounds {
@@ -26,6 +27,8 @@ export interface ObjectScan {
   nearest_objects: { id: string; name: string; distance: number }[]
   is_animated: boolean
   is_locked: boolean
+  /** The rigged animation clip currently playing on this object, if any. */
+  rig_animation: { clipName: string; startFrame: number; speed: number; loop: boolean } | null
 }
 
 export interface FreeZone {
@@ -39,6 +42,14 @@ export interface AnimationSummary {
   freeFrameRanges: [number, number][]
 }
 
+export interface AssetScan {
+  id: string
+  name: string
+  kind: 'model' | 'image' | 'audio'
+  /** Rigged animation clip names this asset carries, if any — pass one as set_animation's clipName. */
+  animationClips: string[]
+}
+
 export interface EnvironmentScan {
   sceneBounds: AabbBounds
   sizeDescription: string
@@ -48,6 +59,9 @@ export interface EnvironmentScan {
   freeZones: FreeZone[]
   animationSummary: AnimationSummary
   objectCount: number
+  /** Everything currently in the client-side asset library (src/assets/import.ts) — the only
+   *  valid source of assetRef/clipAssetRef ids; never invent one not listed here. */
+  assetLibrary: AssetScan[]
   briefing: string
 }
 
@@ -217,8 +231,23 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
       nearest_objects: others,
       is_animated: obj.keyframes.length > 0,
       is_locked: getLocksForObject(scene, obj.id).length > 0,
+      rig_animation: obj.animation
+        ? {
+            clipName: obj.animation.clipName,
+            startFrame: obj.animation.startFrame,
+            speed: obj.animation.speed,
+            loop: obj.animation.loop,
+          }
+        : null,
     }
   })
+
+  const assetLibrary: AssetScan[] = Object.values(useAssetStore.getState().assets).map((a) => ({
+    id: a.id,
+    name: a.name,
+    kind: a.kind,
+    animationClips: a.animations?.map((c) => c.name) ?? [],
+  }))
 
   const freeZones = buildFreeZones(scene)
   const animationSummary = buildAnimationSummary(scene)
@@ -246,6 +275,9 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
     objectScans.some((o) => o.is_locked)
       ? `Locked objects (user-edited, do not move without approval): ${objectScans.filter((o) => o.is_locked).map((o) => o.name).join(', ')}.`
       : 'No user locks are currently active.',
+    assetLibrary.length > 0
+      ? `Asset library: ${assetLibrary.map((a) => `${a.name} (id: ${a.id}, kind: ${a.kind}${a.animationClips.length > 0 ? `, clips: ${a.animationClips.join('/')}` : ''})`).join('; ')}.`
+      : 'Asset library is empty — no imported models/images/audio to reference yet.',
   ]
 
   return {
@@ -257,6 +289,7 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
     freeZones,
     animationSummary,
     objectCount: objectScans.length,
+    assetLibrary,
     briefing: briefingLines.join(' '),
   }
 }

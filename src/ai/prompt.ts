@@ -28,7 +28,7 @@ export const SCENE_SCHEMA_DOC = `Scene JSON shape:
                material: { color, metalness, roughness, opacity, emissive, map? },
                keyframes: [ { frame, properties: {position?,rotation?,scale?,color?,opacity?,metalness?,roughness?,emissive?}, interpolation: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bezier', handles? } ],
                inferredRole: 'floor'|'wall'|'prop'|'character'|'group'|'unknown',
-               parent? } ],
+               parent?, animation?: { clipAssetRef?, clipName, startFrame, speed, loop } } ],
   lights: [ { id, name, type: 'ambient'|'directional'|'point'|'spot', color, intensity, position, target?, castShadow } ],
   camera: { position, target, lens, near, far, keyframes: [{ frame, position?, target?, lens?, interpolation }] },
   cameraPaths: [ { id, shape: 'line'|'circle'|'arc'|'rectangle', params, frames:[start,end], lookAt?, orientationMode } ],
@@ -78,6 +78,8 @@ Asset library note: imported models/images/audio (src/assets/import.ts) live in 
 - release_lock       { objectId, property }
 - set_audio          { id?, name, src, startFrame?, durationFrames, volume?, muted?, assetRef? } (id omitted adds a track, id given updates it; v1 keeps a single audio track)
 - remove_audio       { audioId }
+- set_animation      { objectId, clipAssetRef?, clipName, startFrame?, speed?, loop? } — plays a rigged/skinned animation clip (Blender/game-engine style bone animation, NOT the position/rotation/scale Keyframe system) on objectId. clipName and clipAssetRef must come from the environment scan's assetLibrary[].animationClips — never invent one. Omit clipAssetRef to use a clip baked into the object's own assetRef model (a character exported already-animated); set clipAssetRef to a DIFFERENT asset id to apply a separately-imported animation-only file (e.g. a Mixamo "without skin" download) — this only looks right when that asset's skeleton bone names match the object's model, which is exactly what happens when both were exported from Mixamo for the same character. startFrame (default 0) is the timeline frame the clip starts at; speed (default 1) scales playback; loop (default true) repeats the clip for the rest of the timeline.
+- clear_animation    { objectId } — stops/removes the object's current animation clip.
 
 Valid action names: ${COMMAND_ACTIONS.join(', ')}.`
 

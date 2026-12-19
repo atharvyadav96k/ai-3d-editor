@@ -104,7 +104,7 @@ export function AssetLibrary() {
           dragOver ? 'border-sky-500 bg-sky-950/30 text-sky-200' : 'border-zinc-700 text-zinc-500'
         }`}
       >
-        <p>Drop GLB / GLTF / OBJ, images, or audio here</p>
+        <p>Drop GLB / GLTF / OBJ / FBX, images, or audio here</p>
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
@@ -117,7 +117,7 @@ export function AssetLibrary() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".glb,.gltf,.obj,.png,.jpg,.jpeg,.webp,.gif,.bmp,.hdr,.mp3,.wav,.ogg,.m4a,.flac"
+          accept=".glb,.gltf,.obj,.fbx,.png,.jpg,.jpeg,.webp,.gif,.bmp,.hdr,.mp3,.wav,.ogg,.m4a,.flac"
           className="hidden"
           onChange={(e) => {
             if (e.target.files && e.target.files.length > 0) void handleFiles(e.target.files)
@@ -144,6 +144,14 @@ export function AssetLibrary() {
               <span className="min-w-0 truncate text-zinc-300">
                 {kindIcon(asset.kind)} {asset.name}
                 <span className="ml-1.5 text-[10px] text-zinc-600">{formatSize(asset.sizeBytes)}</span>
+                {asset.animations && asset.animations.length > 0 && (
+                  <span
+                    className="ml-1.5 rounded bg-emerald-900/60 px-1 text-[9px] text-emerald-300"
+                    title={`Rigged animation clips: ${asset.animations.map((c) => c.name).join(', ')}`}
+                  >
+                    🦴 {asset.animations.length}
+                  </span>
+                )}
               </span>
               {asset.kind === 'model' && (
                 <button

@@ -6,6 +6,7 @@ import { getObjectStateAtFrame, isObjectLocked } from '../scene/selectors.ts'
 import { useAssetStore } from '../assets/import.ts'
 import type { Material, SceneObject } from '../scene/schema.ts'
 import { usePaintHandlers } from './usePaintHandlers.ts'
+import { useRigAnimation } from './useRigAnimation.ts'
 
 function geometryFor(obj: SceneObject) {
   switch (obj.type) {
@@ -113,6 +114,22 @@ function AssetObject({ object, position, rotation, scale, isSelected, onRef, onS
     (group: THREE.Object3D | null) => onRef(object.id, group),
     [object.id, onRef],
   )
+
+  // Rigged animation (Blender/game-engine style bone animation — distinct
+  // from the position/rotation/scale Keyframe system). The clip's source
+  // asset defaults to this object's own model (a character exported
+  // already-animated) but can be a different asset entirely — a separately
+  // imported Mixamo animation-only file retargeted onto this object's
+  // skeleton via matching bone names (see ObjectAnimation in schema.ts).
+  const animation = object.animation
+  const clipSourceAsset = useAssetStore((s) =>
+    animation?.clipAssetRef ? s.assets[animation.clipAssetRef] : record,
+  )
+  const clip = useMemo(
+    () => clipSourceAsset?.animations?.find((c) => c.name === animation?.clipName),
+    [clipSourceAsset, animation?.clipName],
+  )
+  useRigAnimation(cloned, animation, clip)
 
   if (!cloned) {
     // Asset missing from this session's in-memory registry (e.g. after a
