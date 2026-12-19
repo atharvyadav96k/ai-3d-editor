@@ -1,10 +1,11 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { SkeletonUtils } from 'three-stdlib'
 import { useSceneStore } from '../scene/store.ts'
 import { getObjectStateAtFrame, isObjectLocked } from '../scene/selectors.ts'
 import { useAssetStore } from '../assets/import.ts'
 import type { Material, SceneObject } from '../scene/schema.ts'
+import { usePaintHandlers } from './usePaintHandlers.ts'
 
 function geometryFor(obj: SceneObject) {
   switch (obj.type) {
@@ -87,6 +88,7 @@ function applyMaterialOverride(root: THREE.Object3D, material: Material, mapText
 function AssetObject({ object, position, rotation, scale, isSelected, onRef, onSelect }: AssetObjectProps) {
   const record = useAssetStore((s) => (object.assetRef ? s.assets[object.assetRef] : undefined))
   const materialOverridden = useSceneStore((s) => isObjectLocked(s.scene, object.id, 'material'))
+  const paintHandlers = usePaintHandlers(object)
   // Same asset-library id convention primitives use for material.map (see SceneObjectMesh below).
   const mapTexture = useAssetStore((s) => (object.material.map ? s.assets[object.material.map]?.texture : undefined))
 
@@ -130,7 +132,7 @@ function AssetObject({ object, position, rotation, scale, isSelected, onRef, onS
         <boxGeometry args={[1, 1, 1]} />
         <meshStandardMaterial color="#ff4d6d" wireframe />
         {isSelected && (
-          <lineSegments>
+          <lineSegments raycast={() => null}>
             <edgesGeometry args={[new THREE.BoxGeometry(1.02, 1.02, 1.02)]} />
             <lineBasicMaterial color="#ffb703" />
           </lineSegments>
@@ -149,10 +151,13 @@ function AssetObject({ object, position, rotation, scale, isSelected, onRef, onS
         e.stopPropagation()
         onSelect()
       }}
+      onPointerDown={paintHandlers.onPointerDown}
+      onPointerMove={paintHandlers.onPointerMove}
+      onPointerUp={paintHandlers.onPointerUp}
     >
       <primitive object={cloned} />
       {isSelected && (
-        <lineSegments>
+        <lineSegments raycast={() => null}>
           <edgesGeometry args={[new THREE.BoxGeometry(1.02, 1.02, 1.02)]} />
           <lineBasicMaterial color="#ffb703" />
         </lineSegments>
@@ -211,6 +216,21 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
   // material.map is an asset-library id (see src/assets/import.ts); resolve
   // it to the loaded THREE.Texture, if present in this session's registry.
   const mapTexture = useAssetStore((s) => (object.material.map ? s.assets[object.material.map]?.texture : undefined))
+  const paintHandlers = usePaintHandlers(object)
+  const materialRef = useRef<THREE.MeshStandardMaterial>(null)
+
+  // Primitives reuse one long-lived material instance across renders (unlike
+  // AssetObject's override, which rebuilds a fresh MeshStandardMaterial every
+  // time — see applyMaterialOverride above). three.js compiles a material's
+  // shader program lazily and CACHES it; toggling `.map` from
+  // undefined/null to an actual texture after that first compile (e.g. the
+  // asset library entry didn't exist yet on first render, or "Use as map"/
+  // painting assigns one later) updates the value but the already-compiled
+  // shader keeps running without texture sampling — silently invisible
+  // rather than erroring. `needsUpdate` forces a recompile.
+  useEffect(() => {
+    if (materialRef.current) materialRef.current.needsUpdate = true
+  }, [mapTexture])
 
   if (object.type === 'asset') {
     return (
@@ -238,9 +258,13 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
         e.stopPropagation()
         select(object.id)
       }}
+      onPointerDown={paintHandlers.onPointerDown}
+      onPointerMove={paintHandlers.onPointerMove}
+      onPointerUp={paintHandlers.onPointerUp}
     >
       {geometryFor(object)}
       <meshStandardMaterial
+        ref={materialRef}
         color={resolved.color}
         metalness={object.material.metalness}
         roughness={object.material.roughness}
@@ -250,7 +274,7 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
         map={mapTexture ?? null}
       />
       {isSelected && (
-        <lineSegments>
+        <lineSegments raycast={() => null}>
           <edgesGeometry args={[new THREE.BoxGeometry(1.02, 1.02, 1.02)]} />
           <lineBasicMaterial color="#ffb703" />
         </lineSegments>

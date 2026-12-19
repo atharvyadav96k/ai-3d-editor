@@ -4,12 +4,14 @@
  * command through the same `applyCommand` pipeline the gizmo uses, so it
  * creates/refreshes the same property locks and runs through the validator.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useSceneStore } from '../scene/store.ts'
 import type { Transform, Vector3 } from '../scene/schema.ts'
 import type { LightType } from '../scene/schema.ts'
 import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
 import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
+import { clearPaintCanvas, ensurePaintTexture, getPaintCanvas } from '../paint/paintCanvas.ts'
+import { usePaintStore } from '../paint/paintStore.ts'
 
 function NumberField({
   label,
@@ -82,6 +84,115 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">{title}</h3>
       <div className="space-y-1.5">{children}</div>
     </section>
+  )
+}
+
+/**
+ * "Draw directly on the model" — toggles paint mode for this object (see
+ * src/viewport/usePaintHandlers.ts for the actual stamping, done via r3f
+ * pointer events' UV coordinates) and exposes brush controls while it's on.
+ * Painting is just another material.map edit under the hood, so it reuses
+ * the exact same asset/lock machinery "Use as map" already does.
+ */
+function TexturePaintSection({ objectId, baseColor }: { objectId: string; baseColor: string }) {
+  const applyCommand = useSceneStore((s) => s.applyCommand)
+  const mapAssetId = useSceneStore((s) => s.scene.objects.find((o) => o.id === objectId)?.material.map)
+  const paintObjectId = usePaintStore((s) => s.objectId)
+  const color = usePaintStore((s) => s.color)
+  const size = usePaintStore((s) => s.size)
+  const opacity = usePaintStore((s) => s.opacity)
+  const start = usePaintStore((s) => s.start)
+  const stop = usePaintStore((s) => s.stop)
+  const setColor = usePaintStore((s) => s.setColor)
+  const setSize = usePaintStore((s) => s.setSize)
+  const setOpacity = usePaintStore((s) => s.setOpacity)
+  const isPainting = paintObjectId === objectId
+
+  // Selecting a different object (or deselecting) should end painting on
+  // this one — otherwise it'd stay active, invisibly, for an object no
+  // longer shown in Properties, and keep the viewport's orbit disabled.
+  useEffect(() => {
+    return () => {
+      if (usePaintStore.getState().objectId === objectId) usePaintStore.getState().stop()
+    }
+  }, [objectId])
+
+  return (
+    <Section title="Texture Paint">
+      {!isPainting ? (
+        <button
+          type="button"
+          onClick={() => {
+            // Create (or reuse) the paintable canvas right away so the first
+            // visible thing after clicking is a texture already applied —
+            // not an empty toggle that only does something once you drag.
+            ensurePaintTexture(objectId, mapAssetId, baseColor, applyCommand)
+            start(objectId)
+          }}
+          className="w-full rounded bg-sky-700 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-sky-600"
+        >
+          🖌 Paint on model
+        </button>
+      ) : (
+        <>
+          <p className="text-[10px] text-sky-400">Click and drag on the model in the viewport to paint.</p>
+          <label className="flex items-center justify-between text-[10px] text-zinc-400">
+            <span className="uppercase">Brush color</span>
+            <input
+              type="color"
+              value={color}
+              onChange={(e) => setColor(e.target.value)}
+              className="h-5 w-10 cursor-pointer rounded border border-zinc-700 bg-transparent"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-[10px] text-zinc-400">
+            <span className="w-16 shrink-0 uppercase">Size</span>
+            <input
+              type="range"
+              min={4}
+              max={300}
+              step={1}
+              value={size}
+              onChange={(e) => setSize(Number(e.target.value))}
+              className="flex-1"
+            />
+            <span className="w-8 shrink-0 text-right font-mono">{size}</span>
+          </label>
+          <label className="flex items-center gap-2 text-[10px] text-zinc-400">
+            <span className="w-16 shrink-0 uppercase">Opacity</span>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={opacity}
+              onChange={(e) => setOpacity(Number(e.target.value))}
+              className="flex-1"
+            />
+            <span className="w-8 shrink-0 text-right font-mono">{opacity.toFixed(2)}</span>
+          </label>
+          <div className="flex gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                const canvas = getPaintCanvas(mapAssetId)
+                if (canvas) clearPaintCanvas(canvas.canvas, canvas.texture, baseColor)
+              }}
+              className="flex-1 rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => stop()}
+              className="flex-1 rounded bg-sky-700 px-2 py-1 text-[10px] font-medium text-white hover:bg-sky-600"
+            >
+              Done
+            </button>
+          </div>
+        </>
+      )}
+    </Section>
   )
 }
 
@@ -198,6 +309,8 @@ function ObjectProperties({ objectId }: { objectId: string }) {
           </label>
         ))}
       </Section>
+
+      <TexturePaintSection objectId={objectId} baseColor={material.color} />
 
       {lastError && lastError.length > 0 && (
         <div className="mx-3 mt-2 rounded border border-red-800 bg-red-950/60 p-1.5 text-[10px] text-red-200">

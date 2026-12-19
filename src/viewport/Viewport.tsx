@@ -2,6 +2,7 @@ import { OrbitControls, PerspectiveCamera } from '@react-three/drei'
 import { Canvas } from '@react-three/fiber'
 import { useCallback, useState } from 'react'
 import * as THREE from 'three'
+import { usePaintStore } from '../paint/paintStore.ts'
 import { useSceneStore } from '../scene/store.ts'
 import { CameraMarker } from './CameraMarker.tsx'
 import { CAMERA_PSEUDO_ID } from './cameraSelection.ts'
@@ -33,6 +34,8 @@ function SceneContent({
 }) {
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const select = useSceneStore((s) => s.select)
+  const paintObjectId = usePaintStore((s) => s.objectId)
+  const isPaintingAnything = paintObjectId !== null
   const [meshes, setMeshes] = useState<Record<string, THREE.Object3D>>({})
 
   const handleRef = useCallback((id: string, mesh: THREE.Object3D | null) => {
@@ -54,7 +57,11 @@ function SceneContent({
     <>
       <color attach="background" args={['#111318']} />
       <PerspectiveCamera makeDefault position={EDITOR_START_POSITION} fov={50} near={0.1} far={1000} />
-      <OrbitControls enabled={orbitEnabled && !followCamera} target={EDITOR_START_TARGET} makeDefault />
+      <OrbitControls
+        enabled={orbitEnabled && !followCamera && !isPaintingAnything}
+        target={EDITOR_START_TARGET}
+        makeDefault
+      />
       <CameraRig following={followCamera} />
       <gridHelper args={[50, 50, '#3a3b44', '#23242c']} />
       <Lights />
@@ -63,7 +70,7 @@ function SceneContent({
       </group>
       <CameraMarker onRef={handleRef} />
       <CameraPathGizmo />
-      {selectedMesh && (
+      {selectedMesh && selectedObjectId !== paintObjectId && (
         <TransformGizmo target={selectedMesh} mode={mode} onDraggingChange={(d) => setOrbitEnabled(!d)} />
       )}
     </>
@@ -76,6 +83,7 @@ export function Viewport() {
   const [followCamera, setFollowCamera] = useState(false)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const lastError = useSceneStore((s) => s.lastError)
+  const isPainting = usePaintStore((s) => s.objectId !== null)
 
   return (
     <div className="relative h-full w-full">
@@ -119,6 +127,12 @@ export function Viewport() {
       {selectedObjectId === CAMERA_PSEUDO_ID && (
         <div className="absolute left-3 top-3 rounded-md border border-sky-800 bg-sky-950/90 p-2 text-xs text-sky-200">
           Camera selected — drag it like any object, or edit Position/Target/Lens precisely in Properties.
+        </div>
+      )}
+
+      {isPainting && (
+        <div className="absolute left-3 top-3 rounded-md border border-sky-800 bg-sky-950/90 p-2 text-xs text-sky-200">
+          🖌 Paint mode — click and drag on the model to paint. Orbit is disabled; click "Done" in Properties to exit.
         </div>
       )}
 
