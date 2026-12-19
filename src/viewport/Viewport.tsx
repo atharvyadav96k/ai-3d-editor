@@ -3,6 +3,8 @@ import { Canvas } from '@react-three/fiber'
 import { useCallback, useState } from 'react'
 import * as THREE from 'three'
 import { useSceneStore } from '../scene/store.ts'
+import { CameraPathGizmo } from './CameraPathGizmo.tsx'
+import { CameraRig } from './CameraRig.tsx'
 import { Lights } from './Lights.tsx'
 import { SceneObjects } from './SceneObjects.tsx'
 import { TransformGizmo, type GizmoMode } from './TransformGizmo.tsx'
@@ -20,6 +22,7 @@ function SceneContent({
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const select = useSceneStore((s) => s.select)
   const [meshes, setMeshes] = useState<Record<string, THREE.Object3D>>({})
+  const [pathActive, setPathActive] = useState(false)
 
   const handleRef = useCallback((id: string, mesh: THREE.Object3D | null) => {
     setMeshes((prev) => {
@@ -47,15 +50,17 @@ function SceneContent({
         far={camera.far}
       />
       <OrbitControls
-        enabled={orbitEnabled}
+        enabled={orbitEnabled && !pathActive}
         target={[camera.target.x, camera.target.y, camera.target.z]}
         makeDefault
       />
+      <CameraRig onActiveChange={setPathActive} />
       <gridHelper args={[50, 50, '#3a3b44', '#23242c']} />
       <Lights />
       <group onPointerMissed={() => select(null)}>
         <SceneObjects onRef={handleRef} />
       </group>
+      <CameraPathGizmo />
       {selectedMesh && (
         <TransformGizmo target={selectedMesh} mode={mode} onDraggingChange={(d) => setOrbitEnabled(!d)} />
       )}
