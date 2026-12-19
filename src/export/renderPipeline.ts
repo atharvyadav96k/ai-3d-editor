@@ -1,0 +1,384 @@
+/**
+ * Phase 10 — GPU export pipeline.
+ *
+ * Renders a frame range of the scene with a *second, detached* three.js
+ * renderer (its own `<canvas>`, never attached to the DOM and never shared
+ * with the live `Viewport.tsx` renderer) sized to the export resolution,
+ * encodes each frame with WebCodecs `VideoEncoder`, and muxes the result
+ * into an MP4 with `mp4-muxer`.
+ *
+ * Why a second renderer instead of reusing the live viewport: the live
+ * canvas is driven by react-three-fiber and `usePlaybackStore`/`currentFrame`
+ * — hijacking it to seek frame-by-frame during export would fight whatever
+ * the user is doing in the editor (scrubbing, orbiting, playing) and risks
+ * visibly flashing the viewport during export. Exporting instead walks the
+ * `Scene` object directly (via `getObjectStateAtFrame` / camera-path math,
+ * the same selectors the viewport uses) and builds a throwaway plain
+ * three.js scene graph from it, so the live store/editor state is never
+ * touched — this module never calls `setCurrentFrame` or any other store
+ * mutator.
+ *
+ * Implementation choice (documented per the task): a plain **main-thread**
+ * render loop, not an OffscreenCanvas+Worker pipeline. Three.js *can* render
+ * into an OffscreenCanvas inside a worker, but WebCodecs VideoEncoder,
+ * mp4-muxer's ArrayBufferTarget, and the asset registry (`useAssetStore`,
+ * which holds live THREE.Object3D graphs for imported models) all live on
+ * the main thread already; moving the render loop into a worker would mean
+ * either re-loading/cloning every asset into the worker or postMessage'ing
+ * whole scene graphs per frame, which is a lot of complexity for a v1 export
+ * feature under time constraints. Instead we keep the UI responsive by
+ * yielding to the event loop (`await nextTick()`) after every encoded frame,
+ * so progress updates and the rest of the app (including the live viewport)
+ * keep painting during export. This is the "simpler synchronous/chunked
+ * approach" the task explicitly allows as an acceptable v1 fallback.
+ *
+ * Browser support: targets Chrome only (per PLAN.md — Firefox/Safari WASM
+ * fallback is explicitly deferred). `checkExportSupport()` detects missing
+ * `VideoEncoder`/`VideoFrame` up front so the UI can show a clear error
+ * instead of crashing mid-export.
+ */
+import * as THREE from 'three'
+import { Muxer, ArrayBufferTarget } from 'mp4-muxer'
+import { useAssetStore } from '../assets/import.ts'
+import { frameToT, isFrameOnPath, samplePath } from '../camera/paths.ts'
+import { getObjectStateAtFrame } from '../scene/selectors.ts'
+import type { CameraPath, Light, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
+
+export interface ExportOptions {
+  /** Inclusive frame range. Defaults to [0, scene.settings.totalFrames]. */
+  startFrame: number
+  endFrame: number
+  fps: number
+  width: number
+  height: number
+  /** 'mp4-h264' preferred; falls back to vp9/av1 inside an mp4 container if H.264 isn't configurable. */
+  codec?: 'auto' | 'h264' | 'vp9' | 'av1'
+}
+
+export interface ExportProgress {
+  frame: number
+  totalFrames: number
+  phase: 'rendering' | 'finalizing' | 'done'
+}
+
+export type ExportSupport =
+  | { supported: true }
+  | { supported: false; reason: string }
+
+/** Feature-detects WebCodecs + a usable video codec. Call before export() to show a clear UI error. */
+export function checkExportSupport(): ExportSupport {
+  if (typeof window === 'undefined') return { supported: false, reason: 'Not running in a browser.' }
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return {
+      supported: false,
+      reason:
+        'This browser does not support the WebCodecs API (VideoEncoder/VideoFrame). Export is Chrome-only for now (see PLAN.md Open/Deferred) — please retry in a recent Chrome/Chromium build.',
+    }
+  }
+  return { supported: true }
+}
+
+interface CodecCandidate {
+  codec: 'h264' | 'vp9' | 'av1'
+  /** WebCodecs codec string. */
+  webCodecsString: string
+  /** mp4-muxer's codec id. */
+  muxerCodec: 'avc' | 'vp9' | 'av1'
+}
+
+const CODEC_CANDIDATES: CodecCandidate[] = [
+  { codec: 'h264', webCodecsString: 'avc1.42001f', muxerCodec: 'avc' },
+  { codec: 'vp9', webCodecsString: 'vp09.00.10.08', muxerCodec: 'vp9' },
+  { codec: 'av1', webCodecsString: 'av01.0.04M.08', muxerCodec: 'av1' },
+]
+
+async function pickCodec(
+  width: number,
+  height: number,
+  bitrate: number,
+  preferred: ExportOptions['codec'],
+): Promise<{ config: VideoEncoderConfig; muxerCodec: CodecCandidate['muxerCodec'] }> {
+  const ordered =
+    preferred && preferred !== 'auto'
+      ? [...CODEC_CANDIDATES.filter((c) => c.codec === preferred), ...CODEC_CANDIDATES.filter((c) => c.codec !== preferred)]
+      : CODEC_CANDIDATES
+
+  for (const candidate of ordered) {
+    const config: VideoEncoderConfig = {
+      codec: candidate.webCodecsString,
+      width,
+      height,
+      bitrate,
+      framerate: undefined,
+    }
+    try {
+      const support = await VideoEncoder.isConfigSupported(config)
+      if (support.supported) {
+        return { config: support.config ?? config, muxerCodec: candidate.muxerCodec }
+      }
+    } catch {
+      // Some browsers throw instead of returning unsupported — try the next candidate.
+    }
+  }
+  throw new Error(
+    'No supported video codec found for WebCodecs VideoEncoder (tried H.264, VP9, AV1). Export cannot continue in this browser.',
+  )
+}
+
+function nextTick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function geometryFor(type: SceneObject['type']): THREE.BufferGeometry {
+  switch (type) {
+    case 'box':
+      return new THREE.BoxGeometry(1, 1, 1)
+    case 'sphere':
+      return new THREE.SphereGeometry(0.5, 32, 32)
+    case 'cylinder':
+      return new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
+    case 'plane':
+    case 'asset':
+    default:
+      return new THREE.PlaneGeometry(1, 1)
+  }
+}
+
+/** Mirrors viewport/Lights.tsx's mapping, built with plain three.js instead of r3f JSX. */
+function buildLight(light: Light): THREE.Light {
+  switch (light.type) {
+    case 'ambient':
+      return new THREE.AmbientLight(light.color, light.intensity)
+    case 'directional': {
+      const l = new THREE.DirectionalLight(light.color, light.intensity)
+      l.position.set(light.position.x, light.position.y, light.position.z)
+      l.castShadow = light.castShadow
+      return l
+    }
+    case 'point': {
+      const l = new THREE.PointLight(light.color, light.intensity)
+      l.position.set(light.position.x, light.position.y, light.position.z)
+      l.castShadow = light.castShadow
+      return l
+    }
+    case 'spot': {
+      const l = new THREE.SpotLight(light.color, light.intensity)
+      l.position.set(light.position.x, light.position.y, light.position.z)
+      l.castShadow = light.castShadow
+      return l
+    }
+    default:
+      return new THREE.AmbientLight('#ffffff', 0)
+  }
+}
+
+/** One mesh (or cloned asset group) per SceneObject, kept around across frames so we only
+ * update transforms/material each frame instead of rebuilding the scene graph every time. */
+interface ObjectRig {
+  object: SceneObject
+  node: THREE.Object3D
+  mesh?: THREE.Mesh
+}
+
+function buildObjectRig(object: SceneObject): ObjectRig {
+  if (object.type === 'asset') {
+    const record = object.assetRef ? useAssetStore.getState().assets[object.assetRef] : undefined
+    if (record?.object3d) {
+      const node = record.object3d.clone(true)
+      return { object, node }
+    }
+    // Asset missing from this session's registry — render a placeholder box
+    // (matches AssetObject's fallback in viewport/SceneObjects.tsx) rather
+    // than silently dropping the object from the export.
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: '#ff4d6d', wireframe: true }),
+    )
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    return { object, node: mesh, mesh }
+  }
+
+  const material = new THREE.MeshStandardMaterial({
+    color: object.material.color,
+    metalness: object.material.metalness,
+    roughness: object.material.roughness,
+    opacity: object.material.opacity,
+    transparent: object.material.opacity < 1,
+    emissive: object.material.emissive,
+  })
+  const mapAssetId = object.material.map
+  if (mapAssetId) {
+    const tex = useAssetStore.getState().assets[mapAssetId]?.texture
+    if (tex) material.map = tex
+  }
+  const mesh = new THREE.Mesh(geometryFor(object.type), material)
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  return { object, node: mesh, mesh }
+}
+
+function applyRigState(rig: ObjectRig, scene: Scene, frame: number) {
+  const resolved = getObjectStateAtFrame(scene, rig.object.id, frame) ?? {
+    transform: rig.object.transform,
+    color: rig.object.material.color,
+    opacity: rig.object.material.opacity,
+  }
+  const { position, rotation, scale } = resolved.transform
+  rig.node.position.set(position.x, position.y, position.z)
+  rig.node.rotation.set(rotation.x, rotation.y, rotation.z)
+  rig.node.scale.set(scale.x, scale.y, scale.z)
+
+  if (rig.mesh && rig.mesh.material instanceof THREE.MeshStandardMaterial) {
+    rig.mesh.material.color.set(resolved.color)
+    rig.mesh.material.opacity = resolved.opacity
+    rig.mesh.material.transparent = resolved.opacity < 1
+  }
+}
+
+/** Mirrors CameraRig.tsx's resolveOrientationTarget for the active path, if any. */
+function resolveOrientationTarget(
+  path: CameraPath,
+  position: Vector3,
+  tangent: Vector3,
+  scene: Scene,
+): Vector3 | null {
+  switch (path.orientationMode) {
+    case 'path-aligned': {
+      if (tangent.x === 0 && tangent.y === 0 && tangent.z === 0) return null
+      return { x: position.x + tangent.x, y: position.y + tangent.y, z: position.z + tangent.z }
+    }
+    case 'look-at': {
+      if (typeof path.lookAt === 'string') {
+        const obj = scene.objects.find((o) => o.id === path.lookAt)
+        return obj ? obj.transform.position : scene.camera.target
+      }
+      return path.lookAt ?? scene.camera.target
+    }
+    case 'fixed':
+    case 'free':
+    default:
+      return scene.camera.target
+  }
+}
+
+function updateCameraForFrame(camera: THREE.PerspectiveCamera, scene: Scene, frame: number) {
+  const path = scene.cameraPaths.find((cp) => isFrameOnPath(cp, frame))
+  if (!path) {
+    camera.position.set(scene.camera.position.x, scene.camera.position.y, scene.camera.position.z)
+    camera.lookAt(scene.camera.target.x, scene.camera.target.y, scene.camera.target.z)
+    return
+  }
+  const t = frameToT(path, frame)
+  const sample = samplePath(path, t)
+  camera.position.set(sample.position.x, sample.position.y, sample.position.z)
+  const target = resolveOrientationTarget(path, sample.position, sample.tangent, scene)
+  if (target) camera.lookAt(target.x, target.y, target.z)
+}
+
+/**
+ * Renders `scene` for frames [startFrame, endFrame] at `width`x`height`/`fps`
+ * and returns a downloadable MP4 Blob. Never touches `useSceneStore`'s
+ * `currentFrame` or any other live editor state.
+ */
+export async function exportVideo(
+  scene: Scene,
+  options: ExportOptions,
+  onProgress?: (p: ExportProgress) => void,
+): Promise<Blob> {
+  const support = checkExportSupport()
+  if (!support.supported) throw new Error(support.reason)
+
+  const { startFrame, endFrame, fps, width, height } = options
+  const totalFrames = Math.max(1, endFrame - startFrame + 1)
+
+  // Detached canvas — never attached to the document, so it never shows up
+  // in (or steals frames from) the live viewport.
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true })
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.setSize(width, height, false)
+  renderer.setPixelRatio(1)
+
+  const threeScene = new THREE.Scene()
+  threeScene.background = new THREE.Color('#111318')
+
+  const camera = new THREE.PerspectiveCamera(scene.camera.lens, width / height, scene.camera.near, scene.camera.far)
+
+  const lightNodes = scene.lights.map(buildLight)
+  for (const l of lightNodes) threeScene.add(l)
+
+  const rigs = scene.objects.map(buildObjectRig)
+  for (const rig of rigs) threeScene.add(rig.node)
+
+  const bitrate = Math.min(20_000_000, Math.max(2_000_000, width * height * fps * 0.07))
+  const { config, muxerCodec } = await pickCodec(width, height, bitrate, options.codec)
+
+  const muxer = new Muxer({
+    target: new ArrayBufferTarget(),
+    video: { codec: muxerCodec, width, height },
+    fastStart: 'in-memory',
+  })
+
+  let encoderError: Error | null = null
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (e) => {
+      encoderError = e instanceof Error ? e : new Error(String(e))
+    },
+  })
+  encoder.configure(config)
+
+  const frameDurationUs = Math.round(1_000_000 / fps)
+
+  try {
+    for (let i = 0; i < totalFrames; i += 1) {
+      if (encoderError) throw encoderError
+      const frame = startFrame + i
+
+      for (const rig of rigs) applyRigState(rig, scene, frame)
+      updateCameraForFrame(camera, scene, frame)
+      camera.updateMatrixWorld()
+
+      renderer.render(threeScene, camera)
+
+      const videoFrame = new VideoFrame(canvas, {
+        timestamp: i * frameDurationUs,
+        duration: frameDurationUs,
+      })
+      // Force a keyframe periodically (every ~2s) so seeking in the output works.
+      encoder.encode(videoFrame, { keyFrame: i % Math.max(1, Math.round(fps * 2)) === 0 })
+      videoFrame.close()
+
+      onProgress?.({ frame, totalFrames, phase: 'rendering' })
+
+      // Yield to the event loop so the rest of the app (progress bar, live
+      // viewport, chat panel) keeps painting during a long export.
+      await nextTick()
+    }
+
+    onProgress?.({ frame: endFrame, totalFrames, phase: 'finalizing' })
+    await encoder.flush()
+    if (encoderError) throw encoderError
+    muxer.finalize()
+
+    const { buffer } = muxer.target as ArrayBufferTarget
+    onProgress?.({ frame: endFrame, totalFrames, phase: 'done' })
+    return new Blob([buffer], { type: 'video/mp4' })
+  } finally {
+    encoder.close()
+    renderer.dispose()
+    rigs.forEach((rig) => {
+      if (rig.mesh) {
+        rig.mesh.geometry.dispose()
+        const mat = rig.mesh.material
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose())
+        else mat.dispose()
+      }
+    })
+  }
+}

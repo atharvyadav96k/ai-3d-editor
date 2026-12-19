@@ -1,16 +1,165 @@
+import { useEffect, useRef, useState } from 'react'
+import { ExportDialog } from './export/ExportDialog.tsx'
 import { AssetLibrary } from './panels/AssetLibrary.tsx'
 import { ChatPanel } from './panels/ChatPanel.tsx'
 import { Outliner } from './panels/Outliner.tsx'
 import { Properties } from './panels/Properties.tsx'
+import {
+  checkForAutosave,
+  clearAutosave,
+  restoreAutosave,
+  startAutosave,
+  type AutosaveSnapshot,
+} from './persist/autosave.ts'
+import { downloadProjectFile, loadProjectFile, sceneHasAssetObjects } from './persist/projectFile.ts'
+import { redo, undo, undoLastAiBatch, useCanRedo, useCanUndo, useUndoRedoShortcuts } from './persist/undoRedo.ts'
+import { useSceneStore } from './scene/store.ts'
 import { Timeline } from './timeline/Timeline.tsx'
 import { Viewport } from './viewport/Viewport.tsx'
 
+const toolbarBtn =
+  'rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40'
+
+function HistoryToolbar() {
+  const canUndo = useCanUndo()
+  const canRedo = useCanRedo()
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <button type="button" className={toolbarBtn} onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">
+        Undo
+      </button>
+      <button type="button" className={toolbarBtn} onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)">
+        Redo
+      </button>
+      <button type="button" className={toolbarBtn} onClick={undoLastAiBatch} title="Undo last AI batch">
+        Undo AI
+      </button>
+    </div>
+  )
+}
+
+function PersistToolbar() {
+  const scene = useSceneStore((s) => s.scene)
+  const loadScene = useSceneStore((s) => s.loadScene)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  const handleSave = () => {
+    if (sceneHasAssetObjects(scene)) {
+      const proceed = window.confirm(
+        'This scene references imported 3D assets. Imported assets are not ' +
+          'saved in the project file (Phase 8 limitation) — they will be ' +
+          'missing after reload unless you re-import them. Save anyway?',
+      )
+      if (!proceed) return
+    }
+    const filename = `${scene.meta.name || 'scene'}.json`
+    downloadProjectFile(scene, scene.commandLog, filename)
+  }
+
+  const handleLoadClick = () => fileInputRef.current?.click()
+
+  const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const { scene: loaded } = await loadProjectFile(file)
+      loadScene(loaded)
+      setLoadError(null)
+    } catch (err) {
+      setLoadError((err as Error).message)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <button type="button" className={toolbarBtn} onClick={handleSave} title="Save project to a .json file">
+        Save
+      </button>
+      <button type="button" className={toolbarBtn} onClick={handleLoadClick} title="Load project from a .json file">
+        Load
+      </button>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={handleFileChosen}
+      />
+      {loadError && <span className="ml-1 text-xs text-red-400">{loadError}</span>}
+    </div>
+  )
+}
+
+function AutosaveBanner() {
+  const [pending, setPending] = useState<AutosaveSnapshot | null>(null)
+
+  useEffect(() => {
+    startAutosave()
+    setPending(checkForAutosave())
+  }, [])
+
+  if (!pending) return null
+
+  const when = new Date(pending.savedAt).toLocaleTimeString()
+
+  return (
+    <div className="flex h-8 shrink-0 items-center justify-between border-b border-amber-800 bg-amber-950 px-3 text-xs text-amber-200">
+      <span>An autosaved session from {when} was found. Restore it?</span>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="rounded border border-amber-700 bg-amber-900 px-2 py-0.5 hover:bg-amber-800"
+          onClick={() => {
+            restoreAutosave(pending)
+            setPending(null)
+          }}
+        >
+          Restore
+        </button>
+        <button
+          type="button"
+          className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 hover:bg-zinc-700"
+          onClick={() => {
+            clearAutosave()
+            setPending(null)
+          }}
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function App() {
+  const [exportOpen, setExportOpen] = useState(false)
+  useUndoRedoShortcuts()
+
   return (
     <div className="flex h-screen w-screen flex-col bg-zinc-950 text-zinc-100">
-      <header className="flex h-10 shrink-0 items-center border-b border-zinc-800 bg-zinc-900 px-3 text-sm font-medium">
-        AI 3D Movie Editor
+      <header className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900 px-3 text-sm font-medium">
+        <span>AI 3D Movie Editor</span>
+        <div className="flex items-center gap-3">
+          <HistoryToolbar />
+          <span className="h-4 w-px bg-zinc-700" />
+          <PersistToolbar />
+          <span className="h-4 w-px bg-zinc-700" />
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            className={toolbarBtn}
+          >
+            Export…
+          </button>
+        </div>
       </header>
+
+      <AutosaveBanner />
+
+      {exportOpen && <ExportDialog onClose={() => setExportOpen(false)} />}
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900">
