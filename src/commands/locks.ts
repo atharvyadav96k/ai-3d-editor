@@ -20,9 +20,7 @@ export function isLockedForClaude(
   property: LockableProperty,
 ): boolean {
   if (source !== 'claude') return false
-  return scene.locks.some(
-    (l) => l.objectId === objectId && (l.property === property || l.property === 'material'),
-  )
+  return scene.locks.some((l) => l.objectId === objectId && l.property === property)
 }
 
 function upsertLock(locks: Lock[], objectId: string, property: LockableProperty, at: number): Lock[] {

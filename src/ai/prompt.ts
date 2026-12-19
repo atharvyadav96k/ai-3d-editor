@@ -136,11 +136,31 @@ export function buildValidationRetryInstruction(
     )
     .join('\n')
 
+  // For user-lock errors specifically, spell out the exact release_lock
+  // command to prepend rather than leaving Claude to reconstruct the right
+  // {objectId, property} pair from prose — a mismatch there (wrong property
+  // string, or putting release_lock after the command it's meant to unblock
+  // instead of before it) is exactly what makes this error repeat verbatim
+  // across retries instead of getting fixed.
+  const lockFixes = errors
+    .filter((e) => e.error_type === 'user-lock' && e.current && typeof e.current === 'object')
+    .map((e) => e.current as { objectId?: string; property?: string })
+    .filter((c) => c.objectId && c.property)
+    .map(
+      (c) =>
+        `{ "action": "release_lock", "payload": { "objectId": "${c.objectId}", "property": "${c.property}" } }`,
+    )
+
+  const lockFixInstruction =
+    lockFixes.length > 0
+      ? `\n\nTo resolve the user-lock error(s) above, your next "commands" array MUST include these exact release_lock commands, each placed BEFORE the command that touches the same object/property (commands apply in array order, and a lock is only cleared once its release_lock has actually run):\n${lockFixes.join('\n')}\nIf you don't actually want to override the lock, drop the conflicting command instead of resending it unchanged.`
+      : ''
+
   return [
     `Retry ${attempt} of ${maxAttempts}: your previous command batch for this request was rejected by the scene validator and NONE of it was applied (atomic rollback) — the scene is unchanged from before your last attempt.`,
     `Original user request:\n${originalPrompt}`,
     `Your previous reasoning was:\n${previousReasoning || '(none given)'}`,
-    `Validation errors:\n${errorList}`,
+    `Validation errors:\n${errorList}${lockFixInstruction}`,
     'Propose a corrected, complete command batch that fulfills the original request while resolving every error above (e.g. choose a non-colliding position, stay within bounds, respect locks, or ask to release a lock via release_lock). Respond with ONLY the JSON object { "commands": [...], "reasoning": "..." } as instructed in the system prompt.',
   ].join('\n\n')
 }
