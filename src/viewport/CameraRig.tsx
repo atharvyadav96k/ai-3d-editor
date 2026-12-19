@@ -1,37 +1,8 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
-import { frameToT, isFrameOnPath, samplePath } from '../camera/paths.ts'
-import type { CameraPath, Scene, Vector3 } from '../scene/schema.ts'
 import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { useSceneStore } from '../scene/store.ts'
-
-/** Resolves what the camera should look at while following `path`, given its orientationMode. */
-function resolveOrientationTarget(
-  path: CameraPath,
-  position: Vector3,
-  tangent: Vector3,
-  scene: Scene,
-): Vector3 | null {
-  switch (path.orientationMode) {
-    case 'path-aligned': {
-      // Degenerate tangent (e.g. a zero-length line) — don't reorient.
-      if (tangent.x === 0 && tangent.y === 0 && tangent.z === 0) return null
-      return { x: position.x + tangent.x, y: position.y + tangent.y, z: position.z + tangent.z }
-    }
-    case 'look-at': {
-      if (typeof path.lookAt === 'string') {
-        const obj = scene.objects.find((o) => o.id === path.lookAt)
-        return obj ? obj.transform.position : scene.camera.target
-      }
-      return path.lookAt ?? scene.camera.target
-    }
-    case 'fixed':
-    case 'free':
-    default:
-      return scene.camera.target
-  }
-}
 
 /**
  * Drives the default r3f camera (the free editor view from Viewport.tsx —
@@ -49,12 +20,11 @@ function resolveOrientationTarget(
  * only turning the toggle on shows the camera's own perspective, during
  * playback or paused alike.
  *
- * While following: an active CameraPath (continuous shape-driven curve)
- * covering `currentFrame` takes priority; otherwise scene.camera.keyframes
- * interpolation (or its static base pose, if it has none) is used. Turning
- * `following` off restores the editor view's own pose from just before it
- * was turned on (not scene.camera's pose — that's the marker's resting
- * position, not necessarily where you'd been freely navigating).
+ * All the actual "where is the camera at this frame" math (path vs
+ * keyframes vs static base) lives in scene/selectors.ts's
+ * getCameraStateAtFrame — the same function the camera marker, Properties
+ * panel, and export pipeline use, so this view can never show something
+ * different from what those show.
  *
  * Mounted once in Viewport.tsx's SceneContent, alongside the camera and
  * OrbitControls it shares.
@@ -78,18 +48,6 @@ export function CameraRig({ following }: { following: boolean }) {
   useFrame(() => {
     if (!following) return
     const { scene, currentFrame } = useSceneStore.getState()
-    const path = scene.cameraPaths.find((cp) => isFrameOnPath(cp, currentFrame))
-
-    if (path) {
-      const t = frameToT(path, currentFrame)
-      const sample = samplePath(path, t)
-      camera.position.set(sample.position.x, sample.position.y, sample.position.z)
-      const target = resolveOrientationTarget(path, sample.position, sample.tangent, scene)
-      if (target) camera.lookAt(target.x, target.y, target.z)
-      camera.updateMatrixWorld()
-      return
-    }
-
     const resolved = getCameraStateAtFrame(scene, currentFrame)
     camera.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
     camera.lookAt(resolved.target.x, resolved.target.y, resolved.target.z)

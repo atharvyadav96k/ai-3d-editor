@@ -4,10 +4,12 @@
  * so they can be unit-tested and reused by the environment scanner / AI
  * layer later.
  */
+import { frameToT, isFrameOnPath, samplePath } from '../camera/paths.ts'
 import { cubicBezierEase } from '../timeline/interpolation.ts'
 import type {
   BezierHandles,
   CameraKeyframe,
+  CameraPath,
   InterpolationMode,
   Keyframe,
   Scene,
@@ -124,17 +126,74 @@ export function getObjectStateAtFrame(
   }
 }
 
+/** Resolves what the camera should look at while following `path`, given its orientationMode. */
+export function resolveCameraPathOrientation(
+  path: CameraPath,
+  position: Vector3,
+  tangent: Vector3,
+  scene: Scene,
+): Vector3 | null {
+  switch (path.orientationMode) {
+    case 'path-aligned': {
+      // Degenerate tangent (e.g. a zero-length line) — don't reorient.
+      if (tangent.x === 0 && tangent.y === 0 && tangent.z === 0) return null
+      return { x: position.x + tangent.x, y: position.y + tangent.y, z: position.z + tangent.z }
+    }
+    case 'look-at': {
+      if (typeof path.lookAt === 'string') {
+        const obj = scene.objects.find((o) => o.id === path.lookAt)
+        return obj ? obj.transform.position : scene.camera.target
+      }
+      return path.lookAt ?? scene.camera.target
+    }
+    case 'fixed':
+    case 'free':
+    default:
+      return scene.camera.target
+  }
+}
+
 /**
- * Camera position/target/lens at a given frame, interpolated between
- * `scene.camera.keyframes` the same way `getObjectStateAtFrame` interpolates
- * object transforms. Falls back to the camera's static base pose when it has
- * no keyframes, or `frame` is outside the keyframed range (clamped).
+ * Camera position/target/lens at a given frame — the single source of truth
+ * used by the viewport's camera marker, Properties, the timeline's
+ * "+Keyframe" capture, CameraRig (live playback), and the export pipeline,
+ * so they can never disagree about "where is the camera right now."
  *
- * This is independent of `cameraPaths` (continuous shape-driven curves,
- * see camera/paths.ts) — CameraRig.tsx checks for an active path first and
- * only falls back to keyframe interpolation when none is active.
+ * Priority, matching CameraRig's: an active `cameraPaths` entry covering
+ * `frame` wins (continuous shape-driven curve — see camera/paths.ts) over
+ * `scene.camera.keyframes` interpolation (discrete freeform stops), which
+ * in turn falls back to the camera's static base pose when it has neither.
+ *
+ * An earlier version only handled keyframes here, while CameraRig and the
+ * export pipeline separately duplicated path-resolution logic — so the
+ * camera marker (and anything reading it, like Properties) would show a
+ * stale, path-ignorant position/target whenever a path was active: visibly
+ * disconnected from the path curve actually driving the real camera.
  */
 export function getCameraStateAtFrame(
+  scene: Scene,
+  frame: number,
+): { position: Vector3; target: Vector3; lens: number } {
+  const path = scene.cameraPaths.find((cp) => isFrameOnPath(cp, frame))
+  if (path) {
+    const t = frameToT(path, frame)
+    const sample = samplePath(path, t)
+    const target = resolveCameraPathOrientation(path, sample.position, sample.tangent, scene)
+    return {
+      position: sample.position,
+      target: target ?? scene.camera.target,
+      lens: getCameraBaseOrKeyframeLens(scene, frame),
+    }
+  }
+  return getCameraKeyframeStateAtFrame(scene, frame)
+}
+
+function getCameraBaseOrKeyframeLens(scene: Scene, frame: number): number {
+  return getCameraKeyframeStateAtFrame(scene, frame).lens
+}
+
+/** Keyframe-only resolution (no path handling) — see getCameraStateAtFrame, which wraps this with path priority. */
+function getCameraKeyframeStateAtFrame(
   scene: Scene,
   frame: number,
 ): { position: Vector3; target: Vector3; lens: number } {
@@ -174,13 +233,6 @@ export function getCameraStateAtFrame(
     target: lerpVec3(resolvedPrev.target, resolvedNext.target, eased),
     lens: lerp(resolvedPrev.lens, resolvedNext.lens, eased),
   }
-}
-
-/** Frame range covered by the camera's keyframes, or null if it has none. */
-export function getCameraKeyframeRange(scene: Scene): [number, number] | null {
-  if (scene.camera.keyframes.length === 0) return null
-  const frames = scene.camera.keyframes.map((k) => k.frame)
-  return [Math.min(...frames), Math.max(...frames)]
 }
 
 export function getSceneBounds(scene: Scene): { min: Vector3; max: Vector3 } {

@@ -40,10 +40,8 @@
 import * as THREE from 'three'
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer'
 import { useAssetStore } from '../assets/import.ts'
-import { frameToT, isFrameOnPath, samplePath } from '../camera/paths.ts'
-import { getCameraStateAtFrame } from '../scene/selectors.ts'
-import { getObjectStateAtFrame } from '../scene/selectors.ts'
-import type { CameraPath, Light, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
+import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
+import type { Light, Scene, SceneObject } from '../scene/schema.ts'
 
 export interface ExportOptions {
   /** Inclusive frame range. Defaults to [0, scene.settings.totalFrames]. */
@@ -237,50 +235,20 @@ function applyRigState(rig: ObjectRig, scene: Scene, frame: number) {
   }
 }
 
-/** Mirrors CameraRig.tsx's resolveOrientationTarget for the active path, if any. */
-function resolveOrientationTarget(
-  path: CameraPath,
-  position: Vector3,
-  tangent: Vector3,
-  scene: Scene,
-): Vector3 | null {
-  switch (path.orientationMode) {
-    case 'path-aligned': {
-      if (tangent.x === 0 && tangent.y === 0 && tangent.z === 0) return null
-      return { x: position.x + tangent.x, y: position.y + tangent.y, z: position.z + tangent.z }
-    }
-    case 'look-at': {
-      if (typeof path.lookAt === 'string') {
-        const obj = scene.objects.find((o) => o.id === path.lookAt)
-        return obj ? obj.transform.position : scene.camera.target
-      }
-      return path.lookAt ?? scene.camera.target
-    }
-    case 'fixed':
-    case 'free':
-    default:
-      return scene.camera.target
-  }
-}
-
+/**
+ * getCameraStateAtFrame (scene/selectors.ts) already resolves path vs
+ * keyframe vs static-base priority — the single source of truth also used
+ * by CameraRig (live preview) and the viewport's camera marker, so export
+ * can never show something different from what the editor showed.
+ */
 function updateCameraForFrame(camera: THREE.PerspectiveCamera, scene: Scene, frame: number) {
-  const path = scene.cameraPaths.find((cp) => isFrameOnPath(cp, frame))
-  if (!path) {
-    // No active path — fall back to the (possibly keyframe-interpolated) base camera.
-    const resolved = getCameraStateAtFrame(scene, frame)
-    camera.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
-    camera.lookAt(resolved.target.x, resolved.target.y, resolved.target.z)
-    if (camera.fov !== resolved.lens) {
-      camera.fov = resolved.lens
-      camera.updateProjectionMatrix()
-    }
-    return
+  const resolved = getCameraStateAtFrame(scene, frame)
+  camera.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
+  camera.lookAt(resolved.target.x, resolved.target.y, resolved.target.z)
+  if (camera.fov !== resolved.lens) {
+    camera.fov = resolved.lens
+    camera.updateProjectionMatrix()
   }
-  const t = frameToT(path, frame)
-  const sample = samplePath(path, t)
-  camera.position.set(sample.position.x, sample.position.y, sample.position.z)
-  const target = resolveOrientationTarget(path, sample.position, sample.tangent, scene)
-  if (target) camera.lookAt(target.x, target.y, target.z)
 }
 
 /**
