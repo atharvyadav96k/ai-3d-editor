@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react'
 import { useSceneStore } from '../scene/store.ts'
 import type { Vector3 } from '../scene/schema.ts'
 import type { LightType } from '../scene/schema.ts'
+import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
 
 function NumberField({
   label,
@@ -182,6 +183,35 @@ function ObjectProperties({ objectId }: { objectId: string }) {
   )
 }
 
+function CameraProperties() {
+  const camera = useSceneStore((s) => s.scene.camera)
+  const applyCommand = useSceneStore((s) => s.applyCommand)
+
+  return (
+    <Section title="Camera">
+      <Vector3Row
+        label="Position"
+        value={camera.position}
+        onChange={(position) => applyCommand({ action: 'move_camera', payload: { position } }, 'user')}
+      />
+      <Vector3Row
+        label="Target"
+        value={camera.target}
+        onChange={(target) => applyCommand({ action: 'move_camera', payload: { target } }, 'user')}
+      />
+      <NumberField
+        label="lens"
+        value={camera.lens}
+        step={1}
+        onCommit={(lens) => applyCommand({ action: 'move_camera', payload: { lens } }, 'user')}
+      />
+      <p className="pt-1 text-[10px] text-zinc-500">
+        Field of view in degrees. Position/target also update when you orbit the viewport.
+      </p>
+    </Section>
+  )
+}
+
 const LIGHT_TYPES: LightType[] = ['ambient', 'directional', 'point', 'spot']
 
 function LightingSection() {
@@ -299,7 +329,9 @@ export function Properties() {
       <h2 className="shrink-0 border-b border-zinc-800 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
         Properties
       </h2>
-      {selectedObjectId ? (
+      {selectedObjectId === CAMERA_PSEUDO_ID ? (
+        <CameraProperties />
+      ) : selectedObjectId ? (
         <ObjectProperties objectId={selectedObjectId} />
       ) : (
         <p className="px-3 py-2 text-xs text-zinc-500">Select an object to edit its properties.</p>

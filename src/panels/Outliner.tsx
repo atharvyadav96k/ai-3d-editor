@@ -6,6 +6,7 @@
  */
 import { useSceneStore } from '../scene/store.ts'
 import { getLocksForObject } from '../scene/selectors.ts'
+import { CAMERA_PSEUDO_ID } from '../viewport/cameraSelection.ts'
 
 export function Outliner() {
   const objects = useSceneStore((s) => s.scene.objects)
@@ -19,6 +20,16 @@ export function Outliner() {
         Outliner
       </h2>
       <div className="flex-1 overflow-y-auto">
+        <button
+          type="button"
+          onClick={() => select(CAMERA_PSEUDO_ID)}
+          className={`flex w-full items-center gap-2 border-b border-zinc-900 px-3 py-1.5 text-left text-xs ${
+            selectedObjectId === CAMERA_PSEUDO_ID ? 'bg-sky-900/40 text-sky-100' : 'text-zinc-300 hover:bg-zinc-800/60'
+          }`}
+        >
+          🎥 Camera
+          <span className="ml-1.5 text-[10px] uppercase tracking-wide text-zinc-500">scene camera</span>
+        </button>
         {objects.length === 0 && <p className="px-3 py-2 text-xs text-zinc-500">No objects yet.</p>}
         <ul className="divide-y divide-zinc-900">
           {objects.map((obj) => {

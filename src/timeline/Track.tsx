@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useSceneStore } from '../scene/store.ts'
+import { useSceneStore, type SceneStore } from '../scene/store.ts'
 import { getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { SceneObject } from '../scene/schema.ts'
 import { Keyframe } from './Keyframe.tsx'
@@ -7,6 +7,41 @@ import { Keyframe } from './Keyframe.tsx'
 export interface SelectedKeyframe {
   objectId: string
   frame: number
+}
+
+/**
+ * Adds a keyframe for `object` at `frame`, capturing its currently-resolved
+ * transform/color/opacity so the curve doesn't jump. Shared between the
+ * track's double-click handler and Timeline's explicit "+ Keyframe" button
+ * (the only two ways to set a keyframe), so both stay in sync.
+ */
+export function insertKeyframeAtFrame(
+  applyCommand: SceneStore['applyCommand'],
+  object: SceneObject,
+  frame: number,
+  totalFrames: number,
+) {
+  const clamped = Math.max(0, Math.min(totalFrames, Math.round(frame)))
+  const scene = useSceneStore.getState().scene
+  const resolved = getObjectStateAtFrame(scene, object.id, clamped)
+  applyCommand(
+    {
+      action: 'set_keyframe',
+      payload: {
+        objectId: object.id,
+        frame: clamped,
+        properties: {
+          position: resolved?.transform.position ?? object.transform.position,
+          rotation: resolved?.transform.rotation ?? object.transform.rotation,
+          scale: resolved?.transform.scale ?? object.transform.scale,
+          color: resolved?.color ?? object.material.color,
+          opacity: resolved?.opacity ?? object.material.opacity,
+        },
+        interpolation: 'linear',
+      },
+    },
+    'user',
+  )
 }
 
 interface TrackProps {
@@ -33,27 +68,7 @@ export function Track({ object, pixelsPerFrame, totalFrames, selectedKeyframe, o
     (e: React.MouseEvent<HTMLDivElement>) => {
       const rect = e.currentTarget.getBoundingClientRect()
       const x = e.clientX - rect.left
-      const frame = Math.max(0, Math.min(totalFrames, Math.round(x / pixelsPerFrame)))
-      const scene = useSceneStore.getState().scene
-      const resolved = getObjectStateAtFrame(scene, object.id, frame)
-      applyCommand(
-        {
-          action: 'set_keyframe',
-          payload: {
-            objectId: object.id,
-            frame,
-            properties: {
-              position: resolved?.transform.position ?? object.transform.position,
-              rotation: resolved?.transform.rotation ?? object.transform.rotation,
-              scale: resolved?.transform.scale ?? object.transform.scale,
-              color: resolved?.color ?? object.material.color,
-              opacity: resolved?.opacity ?? object.material.opacity,
-            },
-            interpolation: 'linear',
-          },
-        },
-        'user',
-      )
+      insertKeyframeAtFrame(applyCommand, object, x / pixelsPerFrame, totalFrames)
     },
     [applyCommand, object, pixelsPerFrame, totalFrames],
   )

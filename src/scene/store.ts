@@ -106,7 +106,7 @@ function createDemoScene(): Scene {
 
 export type ApplyResult = { ok: true } | { ok: false; errors: ValidationError[] }
 
-interface SceneStore {
+export interface SceneStore {
   scene: Scene
   selectedObjectId: string | null
   currentFrame: number

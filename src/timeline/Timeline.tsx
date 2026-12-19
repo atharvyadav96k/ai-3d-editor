@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioTrack } from '../audio/AudioTrack.tsx'
 import { useSceneStore } from '../scene/store.ts'
 import { usePlaybackStore } from './playback.ts'
-import { Track, type SelectedKeyframe } from './Track.tsx'
+import { Track, insertKeyframeAtFrame, type SelectedKeyframe } from './Track.tsx'
 
 const PIXELS_PER_FRAME = 6
 const LABEL_WIDTH = 160
@@ -25,6 +25,7 @@ export function Timeline() {
   const scene = useSceneStore((s) => s.scene)
   const currentFrame = useSceneStore((s) => s.currentFrame)
   const applyCommand = useSceneStore((s) => s.applyCommand)
+  const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
 
   const isPlaying = usePlaybackStore((s) => s.isPlaying)
   const loop = usePlaybackStore((s) => s.loop)
@@ -160,10 +161,26 @@ export function Timeline() {
         <span className="text-zinc-500">/ {totalFrames}f</span>
         <span className="text-zinc-500">{frameToTimecode(currentFrame, fps)}</span>
 
+        {selectedObjectId && (
+          <button
+            type="button"
+            onClick={() => {
+              const obj = scene.objects.find((o) => o.id === selectedObjectId)
+              if (obj) insertKeyframeAtFrame(applyCommand, obj, currentFrame, totalFrames)
+            }}
+            className="rounded bg-sky-700 px-2 py-1 font-medium text-white hover:bg-sky-600"
+            title="Add a keyframe for the selected object at the current frame"
+          >
+            + Keyframe
+          </button>
+        )}
+
         <div className="ml-auto text-zinc-500">
           {selectedKeyframe
             ? `Keyframe @${selectedKeyframe.frame} selected — Del to remove`
-            : 'Double-click a track to add a keyframe'}
+            : selectedObjectId
+              ? 'Click "+ Keyframe" or double-click its track to add one'
+              : 'Select an object, then double-click its track (or "+ Keyframe") to animate it'}
         </div>
       </div>
 
@@ -193,8 +210,16 @@ export function Timeline() {
         <div className="flex flex-col" style={{ width: LABEL_WIDTH + trackWidth, minWidth: '100%' }}>
           {scene.objects.map((object) => (
             <div key={object.id} className="flex">
-              <div className="sticky left-0 z-10 flex h-8 w-40 shrink-0 items-center truncate border-b border-r border-zinc-800 bg-zinc-900 px-2 font-medium text-zinc-200">
-                {object.name}
+              <div className="sticky left-0 z-10 flex h-8 w-40 shrink-0 items-center justify-between gap-1 truncate border-b border-r border-zinc-800 bg-zinc-900 px-2 font-medium text-zinc-200">
+                <span className="truncate">{object.name}</span>
+                <button
+                  type="button"
+                  onClick={() => insertKeyframeAtFrame(applyCommand, object, currentFrame, totalFrames)}
+                  className="shrink-0 rounded px-1 text-sky-400 hover:bg-sky-950/60"
+                  title="Add a keyframe for this object at the current frame"
+                >
+                  +◆
+                </button>
               </div>
               <Track
                 object={object}
