@@ -1,3 +1,4 @@
+import { Timeline } from './timeline/Timeline.tsx'
 import { Viewport } from './viewport/Viewport.tsx'
 
 function PanelPlaceholder({ title }: { title: string }) {
@@ -33,7 +34,7 @@ function App() {
       </div>
 
       <footer className="h-48 shrink-0 border-t border-zinc-800 bg-zinc-900">
-        <PanelPlaceholder title="Timeline" />
+        <Timeline />
       </footer>
     </div>
   )

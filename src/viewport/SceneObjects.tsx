@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import * as THREE from 'three'
 import { useSceneStore } from '../scene/store.ts'
+import { getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { SceneObject } from '../scene/schema.ts'
 
 function geometryFor(obj: SceneObject) {
@@ -30,17 +31,32 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
   const select = useSceneStore((s) => s.select)
   const isSelected = selectedObjectId === object.id
 
+  // Resolve the object's transform/material at the current playhead frame
+  // (interpolated between keyframes); objects with no keyframes just get
+  // their base transform back.
+  const scene = useSceneStore((s) => s.scene)
+  const currentFrame = useSceneStore((s) => s.currentFrame)
+  const resolved = useMemo(
+    () =>
+      getObjectStateAtFrame(scene, object.id, currentFrame) ?? {
+        transform: object.transform,
+        color: object.material.color,
+        opacity: object.material.opacity,
+      },
+    [scene, object.id, currentFrame, object.transform, object.material.color, object.material.opacity],
+  )
+
   const position: [number, number, number] = useMemo(
-    () => [object.transform.position.x, object.transform.position.y, object.transform.position.z],
-    [object.transform.position],
+    () => [resolved.transform.position.x, resolved.transform.position.y, resolved.transform.position.z],
+    [resolved.transform.position],
   )
   const rotation: [number, number, number] = useMemo(
-    () => [object.transform.rotation.x, object.transform.rotation.y, object.transform.rotation.z],
-    [object.transform.rotation],
+    () => [resolved.transform.rotation.x, resolved.transform.rotation.y, resolved.transform.rotation.z],
+    [resolved.transform.rotation],
   )
   const scale: [number, number, number] = useMemo(
-    () => [object.transform.scale.x, object.transform.scale.y, object.transform.scale.z],
-    [object.transform.scale],
+    () => [resolved.transform.scale.x, resolved.transform.scale.y, resolved.transform.scale.z],
+    [resolved.transform.scale],
   )
 
   // Ref callback identity must stay stable across renders — an inline
@@ -67,11 +83,11 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
     >
       {geometryFor(object)}
       <meshStandardMaterial
-        color={object.material.color}
+        color={resolved.color}
         metalness={object.material.metalness}
         roughness={object.material.roughness}
-        opacity={object.material.opacity}
-        transparent={object.material.opacity < 1}
+        opacity={resolved.opacity}
+        transparent={resolved.opacity < 1}
         emissive={object.material.emissive}
       />
       {isSelected && (

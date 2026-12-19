@@ -4,7 +4,9 @@
  * so they can be unit-tested and reused by the environment scanner / AI
  * layer later.
  */
+import { cubicBezierEase } from '../timeline/interpolation.ts'
 import type {
+  BezierHandles,
   InterpolationMode,
   Keyframe,
   Scene,
@@ -33,7 +35,12 @@ function lerpVec3(a: Vector3, b: Vector3, t: number): Vector3 {
   return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t) }
 }
 
-function ease(t: number, mode: InterpolationMode): number {
+function ease(
+  t: number,
+  mode: InterpolationMode,
+  outHandle?: BezierHandles['out'],
+  inHandle?: BezierHandles['in'],
+): number {
   switch (mode) {
     case 'easeIn':
       return t * t
@@ -42,6 +49,7 @@ function ease(t: number, mode: InterpolationMode): number {
     case 'easeInOut':
       return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2
     case 'bezier':
+      return cubicBezierEase(t, outHandle, inHandle)
     case 'linear':
     default:
       return t
@@ -97,7 +105,7 @@ export function getObjectStateAtFrame(
   const next = sorted[prevIdx + 1] ?? prev
   const span = next.frame - prev.frame
   const t = span === 0 ? 1 : (frame - prev.frame) / span
-  const eased = ease(t, next.interpolation)
+  const eased = ease(t, next.interpolation, prev.handles?.out, next.handles?.in)
 
   // Fold all keyframes up to `prev` to get the resolved base state, then
   // blend toward `next`.
