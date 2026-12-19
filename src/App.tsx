@@ -1,3 +1,5 @@
+import { Viewport } from './viewport/Viewport.tsx'
+
 function PanelPlaceholder({ title }: { title: string }) {
   return (
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3 text-xs text-zinc-400">
@@ -22,7 +24,7 @@ function App() {
         </aside>
 
         <main className="relative min-w-0 flex-1 bg-zinc-950">
-          <div className="absolute inset-0" id="viewport-root" />
+          <Viewport />
         </main>
 
         <aside className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-900">
