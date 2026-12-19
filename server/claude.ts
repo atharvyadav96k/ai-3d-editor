@@ -28,7 +28,14 @@ interface CliEnvelope {
   [key: string]: unknown
 }
 
-const CLI_TIMEOUT_MS = 120_000
+// A long, detailed prompt (many objects, grouped primitives, synced
+// animations, multi-stage camera paths) makes the model reason through and
+// emit a lot more commands than a short one, on top of the `claude` CLI's
+// own per-invocation startup latency — 120s was comfortably enough for
+// simple edits but not for an elaborate scene built in one turn, and a CLI
+// timeout is a hard transport error the retry loop can't recover from (it
+// aborts immediately rather than retrying), so it's worth erring generous.
+const CLI_TIMEOUT_MS = 300_000
 
 /** Runs `claude -p --output-format json --append-system-prompt <systemPrompt>` with `stdinPrompt` on stdin. */
 function runClaudeCli(systemPrompt: string, stdinPrompt: string): Promise<{ stdout: string; stderr: string; code: number | null }> {
