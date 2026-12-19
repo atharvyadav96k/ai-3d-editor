@@ -153,6 +153,18 @@ async function loadOBJWithMaterial(
     const mtlLoader = new MTLLoader(manager)
     const materials = mtlLoader.parse(mtlText, '')
     materials.preload()
+    // A map and a base color (Kd) multiply together — some exporters set
+    // Kd to black specifically because they intend map_Kd to be the sole
+    // color source, not a tint on top of it. A near-black Kd alongside a
+    // real texture is essentially always that case, not a deliberate "tint
+    // this texture black" — treating it literally would hide the texture
+    // entirely, which is never what adding a textured model means.
+    for (const material of Object.values(materials.materials)) {
+      const m = material as THREE.MeshPhongMaterial
+      if (m.map && m.color && m.color.r + m.color.g + m.color.b < 0.05) {
+        m.color.set(0xffffff)
+      }
+    }
     const objLoader = new OBJLoader(manager)
     objLoader.setMaterials(materials)
     return await new Promise<THREE.Object3D>((resolve, reject) => {
