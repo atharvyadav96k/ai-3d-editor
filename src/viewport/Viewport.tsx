@@ -1,9 +1,10 @@
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei'
 import { Canvas } from '@react-three/fiber'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { useSceneStore } from '../scene/store.ts'
+import { CameraMarker } from './CameraMarker.tsx'
 import { CAMERA_PSEUDO_ID } from './cameraSelection.ts'
 import { CameraPathGizmo } from './CameraPathGizmo.tsx'
 import { CameraRig } from './CameraRig.tsx'
@@ -11,42 +12,31 @@ import { Lights } from './Lights.tsx'
 import { SceneObjects } from './SceneObjects.tsx'
 import { TransformGizmo, type GizmoMode } from './TransformGizmo.tsx'
 
+/**
+ * This is a FREE editor/navigation viewpoint, independent of `scene.camera`
+ * (the actual output camera, visualized by <CameraMarker>). It starts offset
+ * from the scene camera's default pose on purpose, so the marker is visible
+ * on first load instead of sitting exactly where you're looking from.
+ */
+const EDITOR_START_POSITION: [number, number, number] = [11, 7, 14]
+const EDITOR_START_TARGET: [number, number, number] = [0, 0, 0]
+
 function SceneContent({
   mode,
   orbitEnabled,
   setOrbitEnabled,
+  registerViewFromCamera,
 }: {
   mode: GizmoMode
   orbitEnabled: boolean
   setOrbitEnabled: (v: boolean) => void
+  registerViewFromCamera: (fn: () => void) => void
 }) {
-  const camera = useSceneStore((s) => s.scene.camera)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const select = useSceneStore((s) => s.select)
-  const applyCommand = useSceneStore((s) => s.applyCommand)
   const [meshes, setMeshes] = useState<Record<string, THREE.Object3D>>({})
   const [pathActive, setPathActive] = useState(false)
   const controlsRef = useRef<OrbitControlsImpl | null>(null)
-
-  // OrbitControls mutates the live THREE camera directly; it never writes
-  // back to the store on its own, so Properties/save/undo would never see a
-  // view you just orbited to. Commit it once the drag/zoom/pan ends.
-  const handleOrbitEnd = useCallback(() => {
-    const controls = controlsRef.current
-    if (!controls || pathActive) return
-    const pos = controls.object.position
-    const target = controls.target
-    applyCommand(
-      {
-        action: 'move_camera',
-        payload: {
-          position: { x: pos.x, y: pos.y, z: pos.z },
-          target: { x: target.x, y: target.y, z: target.z },
-        },
-      },
-      'user',
-    )
-  }, [applyCommand, pathActive])
 
   const handleRef = useCallback((id: string, mesh: THREE.Object3D | null) => {
     setMeshes((prev) => {
@@ -61,24 +51,31 @@ function SceneContent({
     })
   }, [])
 
+  // One-shot "look through the scene camera" — snaps this free editor view
+  // to the scene camera's current pose so you can preview the shot, without
+  // permanently binding the two (you can keep orbiting freely afterward).
+  useEffect(() => {
+    registerViewFromCamera(() => {
+      const controls = controlsRef.current
+      if (!controls) return
+      const cam = useSceneStore.getState().scene.camera
+      controls.object.position.set(cam.position.x, cam.position.y, cam.position.z)
+      controls.target.set(cam.target.x, cam.target.y, cam.target.z)
+      controls.update()
+    })
+  }, [registerViewFromCamera])
+
   const selectedMesh = selectedObjectId ? meshes[selectedObjectId] : undefined
 
   return (
     <>
       <color attach="background" args={['#111318']} />
-      <PerspectiveCamera
-        makeDefault
-        position={[camera.position.x, camera.position.y, camera.position.z]}
-        fov={camera.lens}
-        near={camera.near}
-        far={camera.far}
-      />
+      <PerspectiveCamera makeDefault position={EDITOR_START_POSITION} fov={50} near={0.1} far={1000} />
       <OrbitControls
         ref={controlsRef}
         enabled={orbitEnabled && !pathActive}
-        target={[camera.target.x, camera.target.y, camera.target.z]}
+        target={EDITOR_START_TARGET}
         makeDefault
-        onEnd={handleOrbitEnd}
       />
       <CameraRig onActiveChange={setPathActive} />
       <gridHelper args={[50, 50, '#3a3b44', '#23242c']} />
@@ -86,6 +83,7 @@ function SceneContent({
       <group onPointerMissed={() => select(null)}>
         <SceneObjects onRef={handleRef} />
       </group>
+      <CameraMarker onRef={handleRef} />
       <CameraPathGizmo />
       {selectedMesh && (
         <TransformGizmo target={selectedMesh} mode={mode} onDraggingChange={(d) => setOrbitEnabled(!d)} />
@@ -99,12 +97,31 @@ export function Viewport() {
   const [orbitEnabled, setOrbitEnabled] = useState(true)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const lastError = useSceneStore((s) => s.lastError)
+  const viewFromCameraRef = useRef<() => void>(() => {})
 
   return (
     <div className="relative h-full w-full">
-      <Canvas shadows camera={{ position: [6, 4, 8] }}>
-        <SceneContent mode={mode} orbitEnabled={orbitEnabled} setOrbitEnabled={setOrbitEnabled} />
+      <Canvas shadows>
+        <SceneContent
+          mode={mode}
+          orbitEnabled={orbitEnabled}
+          setOrbitEnabled={setOrbitEnabled}
+          registerViewFromCamera={(fn) => {
+            viewFromCameraRef.current = fn
+          }}
+        />
       </Canvas>
+
+      <div className="absolute right-3 top-3 flex gap-1">
+        <button
+          type="button"
+          onClick={() => viewFromCameraRef.current()}
+          className="rounded-md border border-zinc-700 bg-zinc-900/90 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+          title="Snap this view to look through the scene camera"
+        >
+          🎥 View from camera
+        </button>
+      </div>
 
       {selectedObjectId && selectedObjectId !== CAMERA_PSEUDO_ID && (
         <div className="absolute left-3 top-3 flex gap-1 rounded-md border border-zinc-700 bg-zinc-900/90 p-1 text-xs">
@@ -125,12 +142,13 @@ export function Viewport() {
 
       {selectedObjectId === CAMERA_PSEUDO_ID && (
         <div className="absolute left-3 top-3 rounded-md border border-sky-800 bg-sky-950/90 p-2 text-xs text-sky-200">
-          Camera selected — edit Position/Target/Lens in the Properties panel, or drag in the viewport to orbit.
+          Camera selected — drag it like any object, or edit Position/Target/Lens precisely in Properties.
         </div>
       )}
 
       <div className="absolute bottom-3 right-3 rounded-md border border-zinc-800 bg-zinc-900/80 px-2 py-1 text-[10px] text-zinc-400">
-        Drag to orbit · Scroll to zoom · Right-drag to pan · Select "🎥 Camera" in the Outliner to edit it precisely
+        Drag to orbit · Scroll to zoom · Right-drag to pan — the gray camera icon is the scene's actual camera, click
+        it to select and move it
       </div>
 
       {lastError && lastError.length > 0 && (

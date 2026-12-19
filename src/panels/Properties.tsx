@@ -206,7 +206,8 @@ function CameraProperties() {
         onCommit={(lens) => applyCommand({ action: 'move_camera', payload: { lens } }, 'user')}
       />
       <p className="pt-1 text-[10px] text-zinc-500">
-        Field of view in degrees. Position/target also update when you orbit the viewport.
+        Field of view in degrees. Drag the camera icon in the viewport to move it, or use "View from camera" to
+        preview its shot.
       </p>
     </Section>
   )
