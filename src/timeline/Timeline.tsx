@@ -236,12 +236,45 @@ export function Timeline() {
               Camera
             </div>
             <div
-              className="relative h-8 shrink-0 border-b border-zinc-800/70 text-[10px] text-zinc-600"
+              className="relative h-8 shrink-0 border-b border-zinc-800/70"
               style={{ width: trackWidth }}
             >
-              <span className="absolute left-2 top-1/2 -translate-y-1/2">
-                Camera keyframes arrive with camera paths (Phase 7)
-              </span>
+              {scene.cameraPaths.length === 0 && (
+                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-zinc-600">
+                  No camera path yet — ask Claude to "orbit the camera around X", or drag the path gizmo in the
+                  viewport after adding one.
+                </span>
+              )}
+              {scene.cameraPaths.map((path) => {
+                const [start, end] = path.frames
+                const left = start * PIXELS_PER_FRAME
+                const width = Math.max(4, (end - start) * PIXELS_PER_FRAME)
+                const active = currentFrame >= start && currentFrame <= end
+                return (
+                  <div
+                    key={path.id}
+                    className={`group absolute top-1 h-6 cursor-pointer rounded border px-1.5 text-[10px] leading-6 ${
+                      active ? 'border-amber-500 bg-amber-900/50 text-amber-100' : 'border-sky-800 bg-sky-950/60 text-sky-200'
+                    }`}
+                    style={{ left, width }}
+                    onClick={() => seek(start)}
+                    title={`${path.shape} path, frames ${start}–${end} (${path.orientationMode}) — click to jump to start`}
+                  >
+                    <span className="truncate">{path.shape}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        applyCommand({ action: 'clear_camera_path', payload: { pathId: path.id } }, 'user')
+                      }}
+                      className="absolute right-0.5 top-0 hidden rounded px-1 text-red-300 hover:bg-red-950 group-hover:block"
+                      title="Remove this camera path"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           </div>
 
