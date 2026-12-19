@@ -1,9 +1,7 @@
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei'
 import { Canvas } from '@react-three/fiber'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import * as THREE from 'three'
-import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
-import { getCameraStateAtFrame } from '../scene/selectors.ts'
 import { useSceneStore } from '../scene/store.ts'
 import { CameraMarker } from './CameraMarker.tsx'
 import { CAMERA_PSEUDO_ID } from './cameraSelection.ts'
@@ -26,18 +24,16 @@ function SceneContent({
   mode,
   orbitEnabled,
   setOrbitEnabled,
-  registerViewFromCamera,
+  followCamera,
 }: {
   mode: GizmoMode
   orbitEnabled: boolean
   setOrbitEnabled: (v: boolean) => void
-  registerViewFromCamera: (fn: () => void) => void
+  followCamera: boolean
 }) {
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const select = useSceneStore((s) => s.select)
   const [meshes, setMeshes] = useState<Record<string, THREE.Object3D>>({})
-  const [cameraAnimActive, setCameraAnimActive] = useState(false)
-  const controlsRef = useRef<OrbitControlsImpl | null>(null)
 
   const handleRef = useCallback((id: string, mesh: THREE.Object3D | null) => {
     setMeshes((prev) => {
@@ -52,35 +48,14 @@ function SceneContent({
     })
   }, [])
 
-  // One-shot "look through the scene camera" — snaps this free editor view
-  // to the scene camera's current (possibly keyframe/path-interpolated) pose
-  // at the current frame, so you can preview the shot, without permanently
-  // binding the two (you can keep orbiting freely afterward).
-  useEffect(() => {
-    registerViewFromCamera(() => {
-      const controls = controlsRef.current
-      if (!controls) return
-      const { scene, currentFrame } = useSceneStore.getState()
-      const resolved = getCameraStateAtFrame(scene, currentFrame)
-      controls.object.position.set(resolved.position.x, resolved.position.y, resolved.position.z)
-      controls.target.set(resolved.target.x, resolved.target.y, resolved.target.z)
-      controls.update()
-    })
-  }, [registerViewFromCamera])
-
   const selectedMesh = selectedObjectId ? meshes[selectedObjectId] : undefined
 
   return (
     <>
       <color attach="background" args={['#111318']} />
       <PerspectiveCamera makeDefault position={EDITOR_START_POSITION} fov={50} near={0.1} far={1000} />
-      <OrbitControls
-        ref={controlsRef}
-        enabled={orbitEnabled && !cameraAnimActive}
-        target={EDITOR_START_TARGET}
-        makeDefault
-      />
-      <CameraRig onActiveChange={setCameraAnimActive} />
+      <OrbitControls enabled={orbitEnabled && !followCamera} target={EDITOR_START_TARGET} makeDefault />
+      <CameraRig following={followCamera} />
       <gridHelper args={[50, 50, '#3a3b44', '#23242c']} />
       <Lights />
       <group onPointerMissed={() => select(null)}>
@@ -98,31 +73,29 @@ function SceneContent({
 export function Viewport() {
   const [mode, setMode] = useState<GizmoMode>('translate')
   const [orbitEnabled, setOrbitEnabled] = useState(true)
+  const [followCamera, setFollowCamera] = useState(false)
   const selectedObjectId = useSceneStore((s) => s.selectedObjectId)
   const lastError = useSceneStore((s) => s.lastError)
-  const viewFromCameraRef = useRef<() => void>(() => {})
 
   return (
     <div className="relative h-full w-full">
       <Canvas shadows>
-        <SceneContent
-          mode={mode}
-          orbitEnabled={orbitEnabled}
-          setOrbitEnabled={setOrbitEnabled}
-          registerViewFromCamera={(fn) => {
-            viewFromCameraRef.current = fn
-          }}
-        />
+        <SceneContent mode={mode} orbitEnabled={orbitEnabled} setOrbitEnabled={setOrbitEnabled} followCamera={followCamera} />
       </Canvas>
 
       <div className="absolute right-3 top-3 flex gap-1">
         <button
           type="button"
-          onClick={() => viewFromCameraRef.current()}
-          className="rounded-md border border-zinc-700 bg-zinc-900/90 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
-          title="Snap this view to look through the scene camera"
+          onClick={() => setFollowCamera((v) => !v)}
+          aria-pressed={followCamera}
+          className={`rounded-md border px-2 py-1 text-xs ${
+            followCamera
+              ? 'border-sky-600 bg-sky-700 text-white'
+              : 'border-zinc-700 bg-zinc-900/90 text-zinc-300 hover:bg-zinc-800'
+          }`}
+          title="Lock this view to the scene camera's perspective (during playback or paused) until toggled off"
         >
-          🎥 View from camera
+          🎥 {followCamera ? 'Following camera' : 'View from camera'}
         </button>
       </div>
 
