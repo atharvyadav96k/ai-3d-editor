@@ -55,7 +55,7 @@ interface AssetObjectProps {
  * existing lock system as that signal, since any `set_property` edit
  * already locks `'material'` (Phase 3) regardless of object type.
  */
-function applyMaterialOverride(root: THREE.Object3D, material: Material) {
+function applyMaterialOverride(root: THREE.Object3D, material: Material, mapTexture: THREE.Texture | undefined) {
   // Model importers produce whatever material class fits the source format —
   // MTLLoader (.obj/.mtl) builds MeshPhongMaterial, not the MeshStandardMaterial
   // every primitive in this app uses. Rather than mutate-and-hope across N
@@ -64,12 +64,18 @@ function applyMaterialOverride(root: THREE.Object3D, material: Material) {
   // replace outright with a fresh MeshStandardMaterial built from the same
   // fields primitives use, so the override behaves identically everywhere.
   const standard = new THREE.MeshStandardMaterial({
-    color: material.color,
+    // A map and a base color multiply together in three.js — if a texture is
+    // applied, the schema's `color` (defaulting to a blue tint, #8888ff, for
+    // untextured primitives) would otherwise tint the texture itself, which
+    // is never what "apply this image as the texture" means. Only use the
+    // schema color as a flat tint when there's no texture to show as-is.
+    color: mapTexture ? '#ffffff' : material.color,
     emissive: material.emissive,
     metalness: material.metalness,
     roughness: material.roughness,
     opacity: material.opacity,
     transparent: material.opacity < 1,
+    map: mapTexture ?? null,
   })
   root.traverse((node) => {
     const mesh = node as THREE.Mesh
@@ -81,14 +87,25 @@ function applyMaterialOverride(root: THREE.Object3D, material: Material) {
 function AssetObject({ object, position, rotation, scale, isSelected, onRef, onSelect }: AssetObjectProps) {
   const record = useAssetStore((s) => (object.assetRef ? s.assets[object.assetRef] : undefined))
   const materialOverridden = useSceneStore((s) => isObjectLocked(s.scene, object.id, 'material'))
+  // Same asset-library id convention primitives use for material.map (see SceneObjectMesh below).
+  const mapTexture = useAssetStore((s) => (object.material.map ? s.assets[object.material.map]?.texture : undefined))
 
   const cloned = useMemo(() => {
     if (!record?.object3d) return null
     const clone = SkeletonUtils.clone(record.object3d) as THREE.Object3D
-    if (materialOverridden) applyMaterialOverride(clone, object.material)
+    if (materialOverridden) applyMaterialOverride(clone, object.material, mapTexture)
     return clone
     // eslint-disable-next-line react-hooks/exhaustive-deps -- object.material is a plain object; its fields are the real deps
-  }, [record, materialOverridden, object.material.color, object.material.metalness, object.material.roughness, object.material.opacity, object.material.emissive])
+  }, [
+    record,
+    materialOverridden,
+    mapTexture,
+    object.material.color,
+    object.material.metalness,
+    object.material.roughness,
+    object.material.opacity,
+    object.material.emissive,
+  ])
 
   const refCallback = useCallback(
     (group: THREE.Object3D | null) => onRef(object.id, group),

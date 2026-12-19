@@ -289,8 +289,19 @@ export async function importFiles(files: FileList | File[]): Promise<{ results: 
     if (!mtlFile) continue // no companion .mtl in this batch — falls through to the plain per-file loadOBJ path below
     consumed.add(objFile)
     consumed.add(mtlFile)
-    const textureMap = new Map(imageFiles.map((f) => [f.name, f] as const))
-    imageFiles.forEach((f) => consumed.add(f))
+    // Only consume images the .mtl actually references (by basename, map_*
+    // lines) — an earlier version grabbed every image in the batch
+    // unconditionally, so an unrelated image dropped alongside the model
+    // (e.g. a texture meant for "Use as map" on a different/existing
+    // object) silently vanished into this import instead of becoming its
+    // own library entry.
+    const mtlText = await mtlFile.text()
+    const referencedNames = new Set(
+      Array.from(mtlText.matchAll(/^\s*map_\w+\s+(.+?)\s*$/gim), (m) => m[1].split(/[/\\]/).pop()!.toLowerCase()),
+    )
+    const matchedImages = imageFiles.filter((f) => referencedNames.has(f.name.toLowerCase()))
+    const textureMap = new Map(matchedImages.map((f) => [f.name, f] as const))
+    matchedImages.forEach((f) => consumed.add(f))
     try {
       const object3d = await loadOBJWithMaterial(objFile, mtlFile, textureMap)
       object3d.traverse((node) => {
