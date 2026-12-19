@@ -18,6 +18,7 @@ import { create } from 'zustand'
 import * as THREE from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 
 export type AssetKind = 'model' | 'image' | 'audio'
@@ -103,6 +104,69 @@ function loadOBJ(url: string): Promise<THREE.Object3D> {
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
     )
   })
+}
+
+/**
+ * A LoadingManager whose URL modifier redirects any requested path to a
+ * blob URL for the uploaded File matching that path's basename — the .mtl's
+ * `map_Kd textures/Foo.jpg`-style references are relative to wherever the
+ * exporter's folder structure was, which means nothing once the files are
+ * picked individually in a browser file input; matching by basename only
+ * (ignoring the folder prefix) is what actually lets them resolve.
+ */
+function buildCompanionFileManager(companions: Map<string, File>): { manager: THREE.LoadingManager; revoke: () => void } {
+  const manager = new THREE.LoadingManager()
+  const blobUrls = new Map<string, string>()
+  manager.setURLModifier((url) => {
+    const base = url.split('/').pop()?.toLowerCase()
+    if (!base) return url
+    for (const [name, file] of companions) {
+      if (name.toLowerCase() === base) {
+        let blobUrl = blobUrls.get(name)
+        if (!blobUrl) {
+          blobUrl = URL.createObjectURL(file)
+          blobUrls.set(name, blobUrl)
+        }
+        return blobUrl
+      }
+    }
+    return url
+  })
+  return { manager, revoke: () => blobUrls.forEach((u) => URL.revokeObjectURL(u)) }
+}
+
+/**
+ * Loads an .obj alongside its .mtl (and whichever texture images from the
+ * same import batch the .mtl references) — plain loadOBJ() above ignores
+ * materials/textures entirely, which is fine for untextured geometry but
+ * silently drops color/texture data for any model that has it.
+ */
+async function loadOBJWithMaterial(
+  objFile: File,
+  mtlFile: File,
+  textureFiles: Map<string, File>,
+): Promise<THREE.Object3D> {
+  const mtlText = await mtlFile.text()
+  const { manager, revoke } = buildCompanionFileManager(textureFiles)
+  const objUrl = URL.createObjectURL(objFile)
+  try {
+    const mtlLoader = new MTLLoader(manager)
+    const materials = mtlLoader.parse(mtlText, '')
+    materials.preload()
+    const objLoader = new OBJLoader(manager)
+    objLoader.setMaterials(materials)
+    return await new Promise<THREE.Object3D>((resolve, reject) => {
+      objLoader.load(
+        objUrl,
+        (obj) => resolve(obj),
+        undefined,
+        (err) => reject(err instanceof Error ? err : new Error(String(err))),
+      )
+    })
+  } finally {
+    URL.revokeObjectURL(objUrl)
+    revoke()
+  }
 }
 
 function loadImageTexture(url: string): Promise<THREE.Texture> {
@@ -201,15 +265,65 @@ export async function importFile(file: File): Promise<ImportResult> {
   throw new Error(`Unsupported file type: "${file.name}" (.${ext || '?'})`)
 }
 
+function baseNameNoExt(name: string): string {
+  return name.replace(/\.[^.]+$/, '').toLowerCase()
+}
+
 export async function importFiles(files: FileList | File[]): Promise<{ results: ImportResult[]; errors: string[] }> {
   const results: ImportResult[] = []
   const errors: string[] = []
-  for (const file of Array.from(files)) {
+  const all = Array.from(files)
+
+  // Group a .obj with a same-named .mtl in the same batch (and make every
+  // image file in the batch available to it as a potential texture — a
+  // dropped model folder is typically "model.obj + model.mtl + texture.jpg",
+  // all picked/dropped together) so material/texture data isn't silently
+  // dropped the way a plain per-file OBJLoader load would drop it.
+  const objFiles = all.filter((f) => extOf(f.name) === 'obj')
+  const mtlFiles = all.filter((f) => extOf(f.name) === 'mtl')
+  const imageFiles = all.filter((f) => IMAGE_EXTS.has(extOf(f.name)))
+  const consumed = new Set<File>()
+
+  for (const objFile of objFiles) {
+    const mtlFile = mtlFiles.find((m) => baseNameNoExt(m.name) === baseNameNoExt(objFile.name)) ?? mtlFiles[0]
+    if (!mtlFile) continue // no companion .mtl in this batch — falls through to the plain per-file loadOBJ path below
+    consumed.add(objFile)
+    consumed.add(mtlFile)
+    const textureMap = new Map(imageFiles.map((f) => [f.name, f] as const))
+    imageFiles.forEach((f) => consumed.add(f))
+    try {
+      const object3d = await loadOBJWithMaterial(objFile, mtlFile, textureMap)
+      object3d.traverse((node) => {
+        if ((node as THREE.Mesh).isMesh) {
+          const mesh = node as THREE.Mesh
+          mesh.castShadow = true
+          mesh.receiveShadow = true
+        }
+      })
+      const baseName = objFile.name.replace(/\.[^.]+$/, '') || objFile.name
+      const asset: AssetRecord = {
+        id: genAssetId('asset'),
+        name: baseName,
+        kind: 'model',
+        url: URL.createObjectURL(objFile),
+        object3d,
+        sizeBytes: objFile.size + mtlFile.size + imageFiles.reduce((s, f) => s + f.size, 0),
+      }
+      useAssetStore.getState().addAsset(asset)
+      results.push({ asset, suggestedObjectName: baseName })
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  for (const file of all) {
+    if (consumed.has(file)) continue
     try {
       results.push(await importFile(file))
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e))
     }
   }
+
   return { results, errors }
 }

@@ -2,9 +2,9 @@ import { useCallback, useMemo } from 'react'
 import * as THREE from 'three'
 import { SkeletonUtils } from 'three-stdlib'
 import { useSceneStore } from '../scene/store.ts'
-import { getObjectStateAtFrame } from '../scene/selectors.ts'
+import { getObjectStateAtFrame, isObjectLocked } from '../scene/selectors.ts'
 import { useAssetStore } from '../assets/import.ts'
-import type { SceneObject } from '../scene/schema.ts'
+import type { Material, SceneObject } from '../scene/schema.ts'
 
 function geometryFor(obj: SceneObject) {
   switch (obj.type) {
@@ -40,13 +40,55 @@ interface AssetObjectProps {
  * skinned/rigged meshes correctly) so multiple placements of the same asset
  * don't share a transform.
  */
+/**
+ * Imported models (especially plain .obj without a usable texture — see the
+ * import pipeline's .mtl handling) often have no color of their own, or one
+ * the user wants to change. The Properties panel's Material section already
+ * edits `object.material` for every object type, but asset meshes used to
+ * ignore it entirely (only primitives built their geometry+material FROM
+ * those fields) — editing color there was a silent no-op.
+ *
+ * Applying it unconditionally would be worse: it'd override every imported
+ * model's own authored materials/textures with the schema's material
+ * defaults the moment it's placed. Instead, only apply once the user has
+ * actually touched Material in Properties for this object — using the
+ * existing lock system as that signal, since any `set_property` edit
+ * already locks `'material'` (Phase 3) regardless of object type.
+ */
+function applyMaterialOverride(root: THREE.Object3D, material: Material) {
+  // Model importers produce whatever material class fits the source format —
+  // MTLLoader (.obj/.mtl) builds MeshPhongMaterial, not the MeshStandardMaterial
+  // every primitive in this app uses. Rather than mutate-and-hope across N
+  // material class shapes (an earlier version only handled Standard/Physical
+  // and silently no-opped on Phong — exactly what .mtl imports produce),
+  // replace outright with a fresh MeshStandardMaterial built from the same
+  // fields primitives use, so the override behaves identically everywhere.
+  const standard = new THREE.MeshStandardMaterial({
+    color: material.color,
+    emissive: material.emissive,
+    metalness: material.metalness,
+    roughness: material.roughness,
+    opacity: material.opacity,
+    transparent: material.opacity < 1,
+  })
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh
+    if (!mesh.isMesh) return
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(() => standard.clone()) : standard.clone()
+  })
+}
+
 function AssetObject({ object, position, rotation, scale, isSelected, onRef, onSelect }: AssetObjectProps) {
   const record = useAssetStore((s) => (object.assetRef ? s.assets[object.assetRef] : undefined))
+  const materialOverridden = useSceneStore((s) => isObjectLocked(s.scene, object.id, 'material'))
 
   const cloned = useMemo(() => {
     if (!record?.object3d) return null
-    return SkeletonUtils.clone(record.object3d) as THREE.Object3D
-  }, [record])
+    const clone = SkeletonUtils.clone(record.object3d) as THREE.Object3D
+    if (materialOverridden) applyMaterialOverride(clone, object.material)
+    return clone
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- object.material is a plain object; its fields are the real deps
+  }, [record, materialOverridden, object.material.color, object.material.metalness, object.material.roughness, object.material.opacity, object.material.emissive])
 
   const refCallback = useCallback(
     (group: THREE.Object3D | null) => onRef(object.id, group),
