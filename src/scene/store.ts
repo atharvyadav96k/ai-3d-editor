@@ -4,12 +4,117 @@
  * should call `set` on this store directly.
  */
 import { create } from 'zustand'
-import { applyCommand as interpret, genId } from '../commands/interpreter.ts'
+import * as THREE from 'three'
+import { genAssetId, registerProceduralAsset, useAssetStore } from '../assets/import.ts'
+import { applyCommand as interpret, genId, findObject } from '../commands/interpreter.ts'
 import { lastBatch, stampCommand } from '../commands/log.ts'
 import { applyLocks } from '../commands/locks.ts'
-import type { CommandAction, CommandInput } from '../commands/types.ts'
+import type {
+  BakeAnimationClipPayload,
+  CommandAction,
+  CommandInput,
+  GenerateProceduralAssetPayload,
+  PaintRegionPayload,
+} from '../commands/types.ts'
 import { validateCommand, type ValidationError } from '../commands/validator.ts'
-import { defaultCamera, defaultMaterial, type CommandSource, type Scene } from './schema.ts'
+import { fillRegion, resolvePaintAsset, speckleRegion } from '../paint/paintCanvas.ts'
+import { getRegionRect } from '../paint/uvAtlas.ts'
+import { defaultCamera, defaultMaterial, type Command, type CommandSource, type Scene } from './schema.ts'
+
+/**
+ * Compiles this object's staged `poseOverrides` within [startFrame,endFrame]
+ * into a real THREE.AnimationClip — one QuaternionKeyframeTrack per bone
+ * actually touched — and writes it onto the asset's `animations` array,
+ * overwriting any existing clip of the same name. Only the explicitly
+ * staged pose frames become keyframes (not a dense per-frame resample of
+ * whatever clip is currently playing) — bake is "what you posed", not a
+ * blend with other motion. No-ops (bakes nothing) if nothing was staged in
+ * range, same as the rest of this app's "empty batch" conventions.
+ */
+function bakeAnimationClip(scene: Scene, p: BakeAnimationClipPayload): void {
+  const obj = findObject(scene, p.objectId)
+  if (!obj?.assetRef) return
+  const record = useAssetStore.getState().assets[obj.assetRef]
+  if (!record?.object3d) return
+
+  const fps = scene.settings.fps || 30
+  const poses = (obj.poseOverrides ?? [])
+    .filter((pose) => pose.frame >= p.startFrame && pose.frame <= p.endFrame)
+    .sort((a, b) => a.frame - b.frame)
+  if (poses.length === 0) return
+
+  const times = new Map<string, number[]>()
+  const values = new Map<string, number[]>()
+  const quat = new THREE.Quaternion()
+  for (const pose of poses) {
+    const t = pose.frame / fps
+    for (const [boneName, euler] of Object.entries(pose.bones)) {
+      quat.setFromEuler(new THREE.Euler(euler.x, euler.y, euler.z))
+      if (!times.has(boneName)) {
+        times.set(boneName, [])
+        values.set(boneName, [])
+      }
+      times.get(boneName)!.push(t)
+      values.get(boneName)!.push(quat.x, quat.y, quat.z, quat.w)
+    }
+  }
+
+  const tracks = [...times.keys()].map(
+    (boneName) => new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times.get(boneName)!, values.get(boneName)!),
+  )
+  const duration = (p.endFrame - p.startFrame) / fps
+  const clip = new THREE.AnimationClip(p.clipName, duration, tracks)
+  const animations = [...(record.animations ?? []).filter((c) => c.name !== p.clipName), clip]
+  useAssetStore.getState().addAsset({ ...record, animations })
+}
+
+/**
+ * A handful of commands (generate_procedural_asset, paint_region) need an
+ * imperative side effect — building a THREE.Object3D/canvas texture and
+ * registering it in the client-side asset registry (src/assets/import.ts) —
+ * that doesn't belong in the pure interpreter (scene JSON in, scene JSON
+ * out, no THREE/asset-store dependency).
+ *
+ * Runs strictly *after* validation passes (applyCommand below), so a
+ * rejected command never leaves an orphan asset behind in the library.
+ * Returns the command with any generated ids/seed rewritten to concrete
+ * values, so what actually gets interpreted and logged is reproducible
+ * (e.g. on save/load or undo/redo replay) — never left undefined.
+ */
+function runSideEffect(scene: Scene, command: Command): Command {
+  if (command.action === 'generate_procedural_asset') {
+    const p = command.payload as unknown as GenerateProceduralAssetPayload
+    const assetId = p.assetId ?? genAssetId('procedural')
+    const seed = p.seed ?? Math.floor(Math.random() * 2 ** 31)
+    registerProceduralAsset(assetId, p.assetName, p.generator, seed, p.params ?? {})
+    return { ...command, payload: { ...p, assetId, seed } }
+  }
+
+  if (command.action === 'paint_region') {
+    const p = command.payload as unknown as PaintRegionPayload
+    const obj = findObject(scene, p.objectId)
+    const { assetId, canvas, texture } = resolvePaintAsset(p.objectId, obj?.material.map, obj?.material.color ?? '#8888ff')
+    const seed = p.seed ?? Math.floor(Math.random() * 2 ** 31)
+    // obj.type/p.region were already checked against this same scene by
+    // validateCommand before runSideEffect is ever called, so a rect exists.
+    const rect = obj ? getRegionRect(obj.type, p.region) : undefined
+    if (rect) {
+      if (p.mode === 'speckle') {
+        speckleRegion(canvas, texture, rect, p.color, seed)
+      } else {
+        fillRegion(canvas, texture, rect, p.color)
+      }
+    }
+    return { ...command, payload: { ...p, mapAssetId: assetId, seed } }
+  }
+
+  if (command.action === 'bake_animation_clip') {
+    bakeAnimationClip(scene, command.payload as unknown as BakeAnimationClipPayload)
+    return command
+  }
+
+  return command
+}
 
 /**
  * Undo/redo history (Phase 11). Approach: a bounded stack of full scene
@@ -156,8 +261,9 @@ export const useSceneStore = create<SceneStore>((set, get) => ({
       return { ok: false, errors }
     }
 
-    const interpreted = interpret(scene, command)
-    const next = applyLocks(interpreted, command)
+    const resolved = runSideEffect(scene, command)
+    const interpreted = interpret(scene, resolved)
+    const next = applyLocks(interpreted, resolved)
     const { past } = get().history
     set({
       scene: next,

@@ -113,7 +113,7 @@ function AssetObject({ object, position, rotation, scale, isSelected, onRef, onS
     () => clipSourceAsset?.animations?.find((c) => c.name === animation?.clipName),
     [clipSourceAsset, animation?.clipName],
   )
-  useRigAnimation(cloned, animation, clip)
+  useRigAnimation(cloned, animation, clip, object.poseOverrides)
 
   if (!cloned) {
     // Asset missing from this session's in-memory registry (e.g. after a

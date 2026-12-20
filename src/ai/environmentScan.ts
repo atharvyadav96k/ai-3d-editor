@@ -10,7 +10,8 @@
  * position and size relative to the rest of the scene.
  */
 import { getLocksForObject } from '../scene/selectors.ts'
-import { useAssetStore } from '../assets/import.ts'
+import { getSkeletonBoneNames, useAssetStore } from '../assets/import.ts'
+import { getRegionNames } from '../paint/uvAtlas.ts'
 import type { InferredRole, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
 
 export interface AabbBounds {
@@ -29,6 +30,12 @@ export interface ObjectScan {
   is_locked: boolean
   /** The rigged animation clip currently playing on this object, if any. */
   rig_animation: { clipName: string; startFrame: number; speed: number; loop: boolean } | null
+  /** Valid `region` values for this object's type — pass one as paint_region's region, never invent one. */
+  paintRegions: string[]
+  /** True once this object has a paint_region/manual-painted texture applied as its material.map. */
+  isPainted: boolean
+  /** Frames with a staged bone-pose override (Animation Studio) on this object, if any — see set_bone_pose/bake_animation_clip. */
+  stagedPoseFrames: number[]
 }
 
 export interface FreeZone {
@@ -45,9 +52,12 @@ export interface AnimationSummary {
 export interface AssetScan {
   id: string
   name: string
-  kind: 'model' | 'image' | 'audio'
+  kind: 'model' | 'image' | 'audio' | 'procedural'
   /** Rigged animation clip names this asset carries, if any — pass one as set_animation's clipName. */
   animationClips: string[]
+  generator?: string
+  /** This asset's skeleton bone names, if rigged — pass one as set_bone_pose's bone key, never invent one. */
+  boneNames: string[]
 }
 
 export interface EnvironmentScan {
@@ -239,6 +249,11 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
             loop: obj.animation.loop,
           }
         : null,
+      paintRegions: getRegionNames(obj.type),
+      isPainted: Boolean(
+        obj.material.map && useAssetStore.getState().assets[obj.material.map]?.texture?.image instanceof HTMLCanvasElement,
+      ),
+      stagedPoseFrames: obj.poseOverrides?.map((p) => p.frame) ?? [],
     }
   })
 
@@ -247,6 +262,8 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
     name: a.name,
     kind: a.kind,
     animationClips: a.animations?.map((c) => c.name) ?? [],
+    generator: a.proceduralSpec?.generator,
+    boneNames: getSkeletonBoneNames(a.object3d),
   }))
 
   const freeZones = buildFreeZones(scene)
@@ -276,8 +293,8 @@ export function buildEnvironmentScan(scene: Scene): EnvironmentScan {
       ? `Locked objects (user-edited, do not move without approval): ${objectScans.filter((o) => o.is_locked).map((o) => o.name).join(', ')}.`
       : 'No user locks are currently active.',
     assetLibrary.length > 0
-      ? `Asset library: ${assetLibrary.map((a) => `${a.name} (id: ${a.id}, kind: ${a.kind}${a.animationClips.length > 0 ? `, clips: ${a.animationClips.join('/')}` : ''})`).join('; ')}.`
-      : 'Asset library is empty — no imported models/images/audio to reference yet.',
+      ? `Asset library: ${assetLibrary.map((a) => `${a.name} (id: ${a.id}, kind: ${a.kind}${a.generator ? `, generator: ${a.generator}` : ''}${a.animationClips.length > 0 ? `, clips: ${a.animationClips.join('/')}` : ''}${a.boneNames.length > 0 ? `, bones: ${a.boneNames.join('/')}` : ''})`).join('; ')}.`
+      : 'Asset library is empty — no imported models/images/audio, and nothing generated yet.',
   ]
 
   return {

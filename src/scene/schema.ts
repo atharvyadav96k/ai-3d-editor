@@ -101,6 +101,22 @@ export interface ObjectAnimation {
   loop: boolean
 }
 
+/**
+ * A staged, per-bone rotation override at one timeline frame — forward-
+ * kinematics posing on top of whatever a baked AnimationClip (ObjectAnimation
+ * above) is already playing, or on a bind pose if there's no clip. Sparse:
+ * only bones actually touched at this frame are listed. Staged by
+ * `set_bone_pose`, cleared by `clear_bone_pose`, and compiled into a real
+ * AnimationClip by `bake_animation_clip` — see src/viewport/useRigAnimation.ts
+ * for how a staged pose is applied live, and src/studio/ for the manual
+ * posing UI.
+ */
+export interface BonePose {
+  frame: number
+  /** Bone name -> local rotation override (Euler, radians). */
+  bones: Record<string, Vector3>
+}
+
 export interface SceneObject {
   id: string
   name: string
@@ -115,6 +131,8 @@ export interface SceneObject {
   parent?: string
   /** Rigged animation clip currently assigned to this object, if any. */
   animation?: ObjectAnimation
+  /** Staged bone-pose overrides (Animation Studio), if any — see BonePose. */
+  poseOverrides?: BonePose[]
 }
 
 export type LightType = 'ambient' | 'directional' | 'point' | 'spot'

@@ -14,9 +14,18 @@
  * proceed. Errors carry enough detail (type, message, suggestion, current
  * values) for the AI retry loop to self-correct.
  */
+import { getSkeletonBoneNames, useAssetStore } from '../assets/import.ts'
+import { getRegionNames } from '../paint/uvAtlas.ts'
 import type { Command, Scene, SceneObject, Vector3 } from '../scene/schema.ts'
 import { isLockedForClaude } from './locks.ts'
 import type { CommandPayloadMap } from './types.ts'
+
+/** Bone names on the skeleton `objectId`'s own (or clip-source) asset carries, if any. */
+function boneNamesFor(obj: SceneObject): string[] {
+  if (!obj.assetRef) return []
+  const record = useAssetStore.getState().assets[obj.assetRef]
+  return getSkeletonBoneNames(record?.object3d)
+}
 
 export type ValidationErrorType =
   | 'reference'
@@ -649,6 +658,191 @@ export function validateCommand(scene: Scene, command: Command): ValidationError
       const p = payload as unknown as CommandPayloadMap['remove_audio']
       if (!scene.audio.some((a) => a.id === p.audioId)) {
         return [err('reference', `No audio track with id "${p.audioId}".`, 'Check the audio track id against the scene state.')]
+      }
+      return errors
+    }
+
+    case 'set_bone_pose': {
+      const p = payload as unknown as CommandPayloadMap['set_bone_pose']
+      const obj = findObject(scene, p.objectId)
+      if (!obj) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      const boneNames = boneNamesFor(obj)
+      if (boneNames.length === 0) {
+        return [
+          err(
+            'reference',
+            `"${obj.name}" has no skeleton to pose.`,
+            'Only a rigged (skinned) asset can be posed — check the environment scan asset library for boneNames.',
+          ),
+        ]
+      }
+      for (const pose of p.poses) {
+        if (pose.frame < 0 || pose.frame > scene.settings.totalFrames) {
+          errors.push(
+            err(
+              'range',
+              `Pose frame ${pose.frame} is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+              `Use a frame between 0 and ${scene.settings.totalFrames}.`,
+              pose.frame,
+            ),
+          )
+        }
+        for (const boneName of Object.keys(pose.bones)) {
+          if (!boneNames.includes(boneName)) {
+            errors.push(
+              err(
+                'reference',
+                `"${obj.name}" has no bone named "${boneName}".`,
+                `Use one of: ${boneNames.join(', ')}.`,
+                boneName,
+              ),
+            )
+          }
+        }
+      }
+      return errors
+    }
+
+    case 'clear_bone_pose': {
+      const p = payload as unknown as CommandPayloadMap['clear_bone_pose']
+      if (!findObject(scene, p.objectId)) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      return errors
+    }
+
+    case 'bake_animation_clip': {
+      const p = payload as unknown as CommandPayloadMap['bake_animation_clip']
+      const obj = findObject(scene, p.objectId)
+      if (!obj) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      if (boneNamesFor(obj).length === 0) {
+        return [
+          err(
+            'reference',
+            `"${obj.name}" has no skeleton to bake a clip from.`,
+            'Only a rigged (skinned) asset can be baked — check the environment scan asset library for boneNames.',
+          ),
+        ]
+      }
+      if (!p.clipName) {
+        errors.push(err('reference', 'bake_animation_clip is missing "clipName".', 'Name the clip to create/overwrite.'))
+      }
+      if (p.startFrame < 0 || p.endFrame > scene.settings.totalFrames) {
+        errors.push(
+          err(
+            'range',
+            `Bake frame range [${p.startFrame}, ${p.endFrame}] is outside the scene's frame range [0, ${scene.settings.totalFrames}].`,
+            `Use frames within [0, ${scene.settings.totalFrames}].`,
+            [p.startFrame, p.endFrame],
+          ),
+        )
+      }
+      if (p.startFrame >= p.endFrame) {
+        errors.push(
+          err(
+            'range',
+            `Bake start frame (${p.startFrame}) must be strictly before its end frame (${p.endFrame}).`,
+            'Use a start frame strictly less than the end frame.',
+            [p.startFrame, p.endFrame],
+          ),
+        )
+      }
+      if (p.frameStep !== undefined && p.frameStep <= 0) {
+        errors.push(err('range', `frameStep ${p.frameStep} must be > 0.`, 'Use a positive frame step (1 = every frame).', p.frameStep))
+      }
+      return errors
+    }
+
+    case 'paint_region': {
+      const p = payload as unknown as CommandPayloadMap['paint_region']
+      const obj = findObject(scene, p.objectId)
+      if (!obj) {
+        return [err('reference', `No object with id "${p.objectId}".`, 'Check the object id against the scene state.')]
+      }
+      const validRegions = getRegionNames(obj.type)
+      if (!validRegions.includes(p.region)) {
+        errors.push(
+          err(
+            'reference',
+            `"${obj.name}" (type: ${obj.type}) has no paint region named "${p.region}".`,
+            `Use one of: ${validRegions.join(', ')} — see this object's paintRegions in the environment scan.`,
+            p.region,
+          ),
+        )
+      }
+      errors.push(...checkColor(p.color, `"${obj.name}" paint`))
+      if (isLockedForClaude(scene, source, p.objectId, 'material')) {
+        errors.push(
+          err(
+            'user-lock',
+            `Material (including paint) of "${obj.name}" is locked by the user.`,
+            'Ask the user to confirm an override, or send release_lock first.',
+            { objectId: p.objectId, property: 'material' },
+          ),
+        )
+      }
+      return errors
+    }
+
+    case 'generate_procedural_asset': {
+      const p = payload as unknown as CommandPayloadMap['generate_procedural_asset']
+      const validGenerators = ['rock', 'tree', 'water']
+      if (!validGenerators.includes(p.generator)) {
+        errors.push(
+          err(
+            'range',
+            `Unknown procedural generator "${p.generator}".`,
+            `Use one of: ${validGenerators.join(', ')}.`,
+            p.generator,
+          ),
+        )
+      }
+      if (p.params) {
+        for (const [key, value] of Object.entries(p.params)) {
+          if (typeof value !== 'number' || Number.isNaN(value) || value <= 0) {
+            errors.push(
+              err(
+                'physics',
+                `Procedural param "${key}" (${value}) must be a positive number.`,
+                `Use a positive number for "${key}", or omit it to use the default.`,
+                value,
+              ),
+            )
+          }
+        }
+      }
+      if (p.scale) errors.push(...checkScalePhysics(p.scale, `"${p.objectName}"`))
+      if (p.position) errors.push(...checkBounds(scene, p.position, `"${p.objectName}"`))
+      // No "assetRef must already exist" check here — unlike add_object,
+      // this command creates the asset itself; the collision check below
+      // still runs against the resulting placement like any other new object.
+      if (errors.every((e) => e.error_type !== 'physics')) {
+        const candidate: SceneObject = {
+          id: p.objectId ?? '__pending_add__',
+          name: p.objectName,
+          type: 'asset',
+          assetRef: p.assetId,
+          transform: {
+            position: p.position ?? { x: 0, y: 0, z: 0 },
+            rotation: p.rotation ?? { x: 0, y: 0, z: 0 },
+            scale: p.scale ?? { x: 1, y: 1, z: 1 },
+          },
+          material: {
+            color: '#8888ff',
+            metalness: 0.1,
+            roughness: 0.7,
+            opacity: 1,
+            emissive: '#000000',
+          },
+          keyframes: [],
+          inferredRole: 'unknown',
+          parent: p.parent,
+        }
+        errors.push(...checkCollision(scene, candidate))
       }
       return errors
     }

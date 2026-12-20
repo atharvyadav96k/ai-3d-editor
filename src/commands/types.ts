@@ -4,6 +4,7 @@
  * through the same interpreter + validator + lock pipeline.
  */
 import type {
+  BonePose,
   CameraPath,
   InterpolationMode,
   KeyframeProperties,
@@ -168,6 +169,56 @@ export interface ClearAnimationPayload {
   objectId: string
 }
 
+export interface SetBonePosePayload {
+  objectId: string
+  /** Multiple frames in one call — lets Claude stage an entire pose sequence (e.g. a walk cycle) in one command instead of one round trip per frame. */
+  poses: BonePose[]
+}
+
+export interface ClearBonePosePayload {
+  objectId: string
+  /** Omit to clear every staged pose on this object. */
+  frames?: number[]
+}
+
+export interface BakeAnimationClipPayload {
+  objectId: string
+  clipName: string
+  startFrame: number
+  endFrame: number
+  /** Default 1 — sample every frame; raise to sample more sparsely. */
+  frameStep?: number
+}
+
+export interface PaintRegionPayload {
+  objectId: string
+  /** Must be one of the names the environment scan lists for this object's type (src/paint/uvAtlas.ts's PAINT_REGIONS) — never invented. */
+  region: string
+  color: string
+  /** 'fill' (default): solid flat color. 'speckle': scattered seeded dabs within the region (e.g. moss patches). */
+  mode?: 'fill' | 'speckle'
+  /** Only used for mode:'speckle' — omit to let the store assign one, resolved to a concrete value so the result is reproducible. */
+  seed?: number
+  /** Resolved internally by scene/store.ts before this command reaches the interpreter — never set this. */
+  mapAssetId?: string
+}
+
+export interface GenerateProceduralAssetPayload {
+  /** Omit to auto-generate; set to reuse/overwrite a specific asset library entry. */
+  assetId?: string
+  assetName: string
+  generator: 'rock' | 'tree' | 'water'
+  /** Omit to let the store assign one — a concrete seed is always stored, never left undefined, so saved projects regenerate identically. */
+  seed?: number
+  params?: Record<string, number>
+  objectId?: string
+  objectName: string
+  position?: Vector3
+  rotation?: Vector3
+  scale?: Vector3
+  parent?: string
+}
+
 export interface CommandPayloadMap {
   add_object: AddObjectPayload
   remove_object: RemoveObjectPayload
@@ -193,6 +244,11 @@ export interface CommandPayloadMap {
   remove_audio: RemoveAudioPayload
   set_animation: SetAnimationPayload
   clear_animation: ClearAnimationPayload
+  generate_procedural_asset: GenerateProceduralAssetPayload
+  paint_region: PaintRegionPayload
+  set_bone_pose: SetBonePosePayload
+  clear_bone_pose: ClearBonePosePayload
+  bake_animation_clip: BakeAnimationClipPayload
 }
 
 export type CommandAction = keyof CommandPayloadMap
@@ -222,6 +278,11 @@ export const COMMAND_ACTIONS: CommandAction[] = [
   'remove_audio',
   'set_animation',
   'clear_animation',
+  'generate_procedural_asset',
+  'paint_region',
+  'set_bone_pose',
+  'clear_bone_pose',
+  'bake_animation_clip',
 ]
 
 /** A typed command the interpreter can apply, before it's stamped with id/timestamp/source. */

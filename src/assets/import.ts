@@ -27,14 +27,15 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
+import { PROCEDURAL_GENERATORS, type ProceduralGeneratorKind, type ProceduralParams } from './procedural.ts'
 
-export type AssetKind = 'model' | 'image' | 'audio'
+export type AssetKind = 'model' | 'image' | 'audio' | 'procedural'
 
 export interface AssetRecord {
   id: string
   name: string
   kind: AssetKind
-  /** Blob URL for the original file (kept alive for the session). */
+  /** Blob URL for the original file (kept alive for the session). Empty for procedural assets — they have no source file. */
   url: string
   /** Loaded, render-ready scene graph (models only). */
   object3d?: THREE.Object3D
@@ -58,6 +59,13 @@ export interface AssetRecord {
    * source file and are embedded straight from the live canvas instead.
    */
   sourceFileName?: string
+  /**
+   * Set only for `kind: 'procedural'` — the generator name/seed/params that
+   * deterministically produced `object3d` (see src/assets/procedural.ts).
+   * Persisted instead of geometry bytes: on load, the generator just runs
+   * again with the same inputs instead of decoding anything.
+   */
+  proceduralSpec?: { generator: ProceduralGeneratorKind; seed: number; params: ProceduralParams }
 }
 
 interface AssetStore {
@@ -88,9 +96,55 @@ function getDracoLoader(): DRACOLoader {
 }
 
 let assetIdCounter = 0
-function genAssetId(prefix: string): string {
+/**
+ * Bone names carried by a rigged asset's skeleton, if any — shared by the
+ * environment scan (so Claude has real names to pose instead of guessing)
+ * and the validator (so `set_bone_pose` can reject an object with no
+ * skeleton, or a bone name that isn't actually on it).
+ */
+export function getSkeletonBoneNames(object3d: THREE.Object3D | undefined): string[] {
+  if (!object3d) return []
+  const names = new Set<string>()
+  object3d.traverse((node) => {
+    const mesh = node as THREE.SkinnedMesh
+    if (mesh.isSkinnedMesh && mesh.skeleton) {
+      for (const bone of mesh.skeleton.bones) names.add(bone.name)
+    }
+  })
+  return [...names]
+}
+
+export function genAssetId(prefix: string): string {
   assetIdCounter += 1
   return `${prefix}_${Date.now().toString(36)}_${assetIdCounter.toString(36)}`
+}
+
+/**
+ * Builds and registers a procedural asset (rock/tree/water — see
+ * src/assets/procedural.ts) under a given id, for both fresh generation
+ * (src/scene/store.ts's generate_procedural_asset side effect) and restoring
+ * one from a saved project (importEmbeddedAsset below, which must reuse the
+ * ORIGINAL id so existing assetRefs keep resolving).
+ */
+export function registerProceduralAsset(
+  id: string,
+  name: string,
+  generator: ProceduralGeneratorKind,
+  seed: number,
+  params: ProceduralParams,
+): AssetRecord {
+  const object3d = PROCEDURAL_GENERATORS[generator](seed, params)
+  const asset: AssetRecord = {
+    id,
+    name,
+    kind: 'procedural',
+    url: '',
+    object3d,
+    sizeBytes: 0,
+    proceduralSpec: { generator, seed, params },
+  }
+  useAssetStore.getState().addAsset(asset)
+  return asset
 }
 
 function extOf(name: string): string {
@@ -426,11 +480,12 @@ export interface EmbeddedAssetData {
   id: string
   name: string
   kind: AssetKind
-  /** Original filename with extension — picks the right loader on restore. */
+  /** Original filename with extension — picks the right loader on restore. Unused for procedural assets. */
   fileName: string
   mimeType: string
-  /** Base64-encoded file bytes (or, for a painted canvas, its PNG encoding). */
+  /** Base64-encoded file bytes (or, for a painted canvas, its PNG encoding). Unused for procedural assets. */
   data: string
+  proceduralSpec?: { generator: ProceduralGeneratorKind; seed: number; params: ProceduralParams }
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -464,6 +519,13 @@ function guessMimeType(fileName: string, kind: AssetKind): string {
 
 /** Encodes one live AssetRecord's bytes for embedding in a project file. */
 export async function exportAssetAsEmbedded(record: AssetRecord): Promise<EmbeddedAssetData> {
+  // Procedural assets have no source file/blob URL at all — persist the
+  // generator spec (a few numbers) instead of any bytes; restore just reruns
+  // the deterministic generator.
+  if (record.kind === 'procedural' && record.proceduralSpec) {
+    return { id: record.id, name: record.name, kind: 'procedural', fileName: '', mimeType: '', data: '', proceduralSpec: record.proceduralSpec }
+  }
+
   // Painted textures (src/paint/paintCanvas.ts) have no source file or
   // blob URL to fetch — encode the live canvas pixels directly.
   if (record.texture?.image instanceof HTMLCanvasElement) {
@@ -501,6 +563,17 @@ export async function collectEmbeddedAssets(): Promise<EmbeddedAssetData[]> {
  * keeps resolving exactly as it did when the project was saved.
  */
 export async function importEmbeddedAsset(embedded: EmbeddedAssetData): Promise<void> {
+  if (embedded.kind === 'procedural' && embedded.proceduralSpec) {
+    registerProceduralAsset(
+      embedded.id,
+      embedded.name,
+      embedded.proceduralSpec.generator,
+      embedded.proceduralSpec.seed,
+      embedded.proceduralSpec.params,
+    )
+    return
+  }
+
   const blob = base64ToBlob(embedded.data, embedded.mimeType)
   const file = new File([blob], embedded.fileName, { type: embedded.mimeType })
   const ext = extOf(embedded.fileName)

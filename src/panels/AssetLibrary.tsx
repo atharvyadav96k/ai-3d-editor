@@ -16,6 +16,8 @@ function kindIcon(kind: AssetRecord['kind']): string {
       return '🖼️'
     case 'audio':
       return '🎵'
+    case 'procedural':
+      return '🪨'
   }
 }
 
@@ -180,15 +182,23 @@ export function AssetLibrary() {
                   </span>
                 )}
               </span>
-              {asset.kind === 'model' && (
+              {(asset.kind === 'model' || asset.kind === 'procedural') && (
                 <button
                   type="button"
                   onClick={() => placeModelInstance(asset)}
                   className="shrink-0 rounded bg-sky-800/60 px-1.5 py-0.5 text-[10px] text-sky-100 hover:bg-sky-700"
-                  title="Add an instance of this model to the scene"
+                  title="Add an instance of this asset to the scene"
                 >
                   + Add
                 </button>
+              )}
+              {asset.kind === 'procedural' && (
+                <span
+                  className="shrink-0 rounded bg-lime-900/60 px-1 text-[9px] text-lime-300"
+                  title={`Generated: ${asset.proceduralSpec?.generator}`}
+                >
+                  Generated
+                </span>
               )}
               {asset.kind === 'image' && (
                 <button

@@ -65,6 +65,51 @@ function remapCylinderUVsToAtlas(geometry: THREE.CylinderGeometry) {
   uv.needsUpdate = true
 }
 
+export interface NormalizedRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/**
+ * Named paint regions, one normalized (0-1) rect per region, matching
+ * exactly what `remapBoxUVsToAtlas`/`remapCylinderUVsToAtlas` above produce —
+ * this is the single source of truth both `paint_region` (src/commands/) and
+ * the AI environment scan read from, so the atlas layout and the names
+ * Claude is told about can never drift apart.
+ *
+ * Lets Claude paint by exact face name ("paint the top green") instead of
+ * guessing raw UV coordinates for a brush stroke, which it has no way to do
+ * accurately since it can't see pixel-space UV layout.
+ */
+export const PAINT_REGIONS: Record<SceneObject['type'], Record<string, NormalizedRect>> = {
+  box: {
+    right: { x: 0, y: 0, w: 1 / 3, h: 0.5 },
+    left: { x: 1 / 3, y: 0, w: 1 / 3, h: 0.5 },
+    top: { x: 2 / 3, y: 0, w: 1 / 3, h: 0.5 },
+    bottom: { x: 0, y: 0.5, w: 1 / 3, h: 0.5 },
+    front: { x: 1 / 3, y: 0.5, w: 1 / 3, h: 0.5 },
+    back: { x: 2 / 3, y: 0.5, w: 1 / 3, h: 0.5 },
+  },
+  cylinder: {
+    side: { x: 0, y: 0.5, w: 1, h: 0.5 },
+    topCap: { x: 0, y: 0, w: 0.5, h: 0.5 },
+    bottomCap: { x: 0.5, y: 0, w: 0.5, h: 0.5 },
+  },
+  sphere: { all: { x: 0, y: 0, w: 1, h: 1 } },
+  plane: { all: { x: 0, y: 0, w: 1, h: 1 } },
+  asset: { all: { x: 0, y: 0, w: 1, h: 1 } },
+}
+
+export function getRegionNames(type: SceneObject['type']): string[] {
+  return Object.keys(PAINT_REGIONS[type])
+}
+
+export function getRegionRect(type: SceneObject['type'], region: string): NormalizedRect | undefined {
+  return PAINT_REGIONS[type][region]
+}
+
 /** Builds a primitive geometry for `type` with paint-safe, non-aliasing UVs. */
 export function createPrimitiveGeometry(type: SceneObject['type']): THREE.BufferGeometry {
   switch (type) {

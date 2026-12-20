@@ -280,6 +280,74 @@ function applyAction(scene: Scene, action: CommandAction, payload: unknown): Sce
       })
     }
 
+    case 'set_bone_pose': {
+      const p = payload as CommandPayloadMap['set_bone_pose']
+      return updateObject(scene, p.objectId, (o) => {
+        const existing = o.poseOverrides ?? []
+        let next = existing
+        for (const pose of p.poses) {
+          const without = next.filter((e) => e.frame !== pose.frame)
+          next = [...without, pose].sort((a, b) => a.frame - b.frame)
+        }
+        return { ...o, poseOverrides: next }
+      })
+    }
+
+    case 'clear_bone_pose': {
+      const p = payload as CommandPayloadMap['clear_bone_pose']
+      return updateObject(scene, p.objectId, (o) => ({
+        ...o,
+        poseOverrides: p.frames ? (o.poseOverrides ?? []).filter((e) => !p.frames!.includes(e.frame)) : [],
+      }))
+    }
+
+    case 'bake_animation_clip': {
+      // The actual THREE.AnimationClip is sampled and written onto the
+      // asset's `animations` array as a side effect in scene/store.ts, since
+      // it depends on THREE/the asset registry, not scene JSON — this
+      // command doesn't change the SceneObject itself (set_animation is a
+      // separate, already-existing command for actually playing a clip).
+      return scene
+    }
+
+    case 'paint_region': {
+      // The actual canvas pixels are painted as a side effect in
+      // scene/store.ts (before this runs, payload.mapAssetId is already
+      // resolved) — this case only wires the resulting texture asset onto
+      // the object's material, same as set_property's 'map' case.
+      const p = payload as CommandPayloadMap['paint_region']
+      return updateObject(scene, p.objectId, (o) => ({
+        ...o,
+        material: { ...o.material, map: p.mapAssetId },
+      }))
+    }
+
+    case 'generate_procedural_asset': {
+      // The asset itself (THREE.Object3D + registry entry) is built as a
+      // side effect in scene/store.ts before this runs — by the time the
+      // interpreter sees this command, payload.assetId/seed are already
+      // resolved to concrete values. This case only creates the SceneObject
+      // that places it, exactly like add_object's type:'asset' case.
+      const p = payload as CommandPayloadMap['generate_procedural_asset']
+      const base = defaultTransform()
+      const obj: SceneObject = {
+        id: p.objectId ?? genId('obj'),
+        name: p.objectName,
+        type: 'asset',
+        assetRef: p.assetId,
+        transform: {
+          position: p.position ?? base.position,
+          rotation: p.rotation ?? base.rotation,
+          scale: p.scale ?? base.scale,
+        },
+        material: defaultMaterial(),
+        keyframes: [],
+        inferredRole: 'unknown',
+        parent: p.parent,
+      }
+      return { ...scene, objects: [...scene.objects, obj] }
+    }
+
     case 'release_lock': {
       const p = payload as CommandPayloadMap['release_lock']
       return {

@@ -44,6 +44,7 @@ import { useAssetStore } from '../assets/import.ts'
 import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { Light, Scene, SceneObject } from '../scene/schema.ts'
 import { createPrimitiveGeometry } from '../paint/uvAtlas.ts'
+import { applyPoseOverrides } from '../viewport/useRigAnimation.ts'
 
 export interface ExportOptions {
   /** Inclusive frame range. Defaults to [0, scene.settings.totalFrames]. */
@@ -259,6 +260,13 @@ function applyRigState(rig: ObjectRig, scene: Scene, frame: number) {
     rig.action.setLoop(anim.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity)
     rig.action.clampWhenFinished = !anim.loop
     rig.mixer.setTime(t)
+  }
+
+  // Staged pose overrides (Animation Studio) — mirrors viewport/
+  // useRigAnimation.ts's same helper, so an unbaked staged pose shows up in
+  // export identically to the live editor, not just after baking a clip.
+  if (rig.object.poseOverrides && rig.object.poseOverrides.length > 0) {
+    applyPoseOverrides(rig.node, rig.object.poseOverrides, frame)
   }
 }
 
