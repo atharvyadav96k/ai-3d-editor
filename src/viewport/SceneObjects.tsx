@@ -7,23 +7,7 @@ import { useAssetStore } from '../assets/import.ts'
 import type { Material, SceneObject } from '../scene/schema.ts'
 import { usePaintHandlers } from './usePaintHandlers.ts'
 import { useRigAnimation } from './useRigAnimation.ts'
-
-function geometryFor(obj: SceneObject) {
-  switch (obj.type) {
-    case 'box':
-      return <boxGeometry args={[1, 1, 1]} />
-    case 'sphere':
-      return <sphereGeometry args={[0.5, 32, 32]} />
-    case 'cylinder':
-      return <cylinderGeometry args={[0.5, 0.5, 1, 32]} />
-    case 'plane':
-      return <planeGeometry args={[1, 1]} />
-    case 'asset':
-    default:
-      // Handled separately by AssetObject — never reached for type 'asset'.
-      return <boxGeometry args={[1, 1, 1]} />
-  }
-}
+import { createPrimitiveGeometry } from '../paint/uvAtlas.ts'
 
 interface AssetObjectProps {
   object: SceneObject
@@ -236,6 +220,12 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
   const paintHandlers = usePaintHandlers(object)
   const materialRef = useRef<THREE.MeshStandardMaterial>(null)
 
+  // Built once per object type with paint-safe UVs (see paint/uvAtlas.ts) —
+  // the default box/cylinder UVs alias every face onto the same texture
+  // region, which is what made painting one side mark all of them.
+  const geometry = useMemo(() => createPrimitiveGeometry(object.type), [object.type])
+  useEffect(() => () => geometry.dispose(), [geometry])
+
   // Primitives reuse one long-lived material instance across renders (unlike
   // AssetObject's override, which rebuilds a fresh MeshStandardMaterial every
   // time — see applyMaterialOverride above). three.js compiles a material's
@@ -279,7 +269,7 @@ function SceneObjectMesh({ object, onRef }: SceneObjectMeshProps) {
       onPointerMove={paintHandlers.onPointerMove}
       onPointerUp={paintHandlers.onPointerUp}
     >
-      {geometryFor(object)}
+      <primitive object={geometry} attach="geometry" />
       <meshStandardMaterial
         ref={materialRef}
         color={resolved.color}

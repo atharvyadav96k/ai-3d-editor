@@ -43,6 +43,7 @@ import { SkeletonUtils } from 'three-stdlib'
 import { useAssetStore } from '../assets/import.ts'
 import { getCameraStateAtFrame, getObjectStateAtFrame } from '../scene/selectors.ts'
 import type { Light, Scene, SceneObject } from '../scene/schema.ts'
+import { createPrimitiveGeometry } from '../paint/uvAtlas.ts'
 
 export interface ExportOptions {
   /** Inclusive frame range. Defaults to [0, scene.settings.totalFrames]. */
@@ -127,21 +128,6 @@ async function pickCodec(
 
 function nextTick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
-}
-
-function geometryFor(type: SceneObject['type']): THREE.BufferGeometry {
-  switch (type) {
-    case 'box':
-      return new THREE.BoxGeometry(1, 1, 1)
-    case 'sphere':
-      return new THREE.SphereGeometry(0.5, 32, 32)
-    case 'cylinder':
-      return new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
-    case 'plane':
-    case 'asset':
-    default:
-      return new THREE.PlaneGeometry(1, 1)
-  }
 }
 
 /** Mirrors viewport/Lights.tsx's mapping, built with plain three.js instead of r3f JSX. */
@@ -234,7 +220,7 @@ function buildObjectRig(object: SceneObject): ObjectRig {
     const tex = useAssetStore.getState().assets[mapAssetId]?.texture
     if (tex) material.map = tex
   }
-  const mesh = new THREE.Mesh(geometryFor(object.type), material)
+  const mesh = new THREE.Mesh(createPrimitiveGeometry(object.type), material)
   mesh.castShadow = true
   mesh.receiveShadow = true
   return { object, node: mesh, mesh }
