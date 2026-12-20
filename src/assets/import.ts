@@ -50,6 +50,14 @@ export interface AssetRecord {
   animations?: THREE.AnimationClip[]
   /** Rough on-disk size, for display. */
   sizeBytes: number
+  /**
+   * Original filename WITH extension (e.g. "chair.glb"), when this asset
+   * came from a real file. Needed on save to pick the right loader back on
+   * restore — `name` has its extension stripped for display. Absent for
+   * paint-canvas assets (see src/paint/paintCanvas.ts), which have no
+   * source file and are embedded straight from the live canvas instead.
+   */
+  sourceFileName?: string
 }
 
 interface AssetStore {
@@ -271,6 +279,7 @@ export async function importFile(file: File): Promise<ImportResult> {
       object3d,
       animations: animations.length > 0 ? animations : undefined,
       sizeBytes: file.size,
+      sourceFileName: file.name,
     }
     useAssetStore.getState().addAsset(asset)
     return { asset, suggestedObjectName: baseName }
@@ -291,6 +300,7 @@ export async function importFile(file: File): Promise<ImportResult> {
       url,
       texture,
       sizeBytes: file.size,
+      sourceFileName: file.name,
     }
     useAssetStore.getState().addAsset(asset)
     return { asset }
@@ -307,6 +317,7 @@ export async function importFile(file: File): Promise<ImportResult> {
       kind: 'audio',
       url,
       sizeBytes: file.size,
+      sourceFileName: file.name,
     }
     useAssetStore.getState().addAsset(asset)
     return { asset }
@@ -370,6 +381,7 @@ export async function importFiles(files: FileList | File[]): Promise<{ results: 
         url: URL.createObjectURL(objFile),
         object3d,
         sizeBytes: objFile.size + mtlFile.size + imageFiles.reduce((s, f) => s + f.size, 0),
+        sourceFileName: objFile.name,
       }
       useAssetStore.getState().addAsset(asset)
       results.push({ asset, suggestedObjectName: baseName })
@@ -388,4 +400,173 @@ export async function importFiles(files: FileList | File[]): Promise<{ results: 
   }
 
   return { results, errors }
+}
+
+/**
+ * Asset embedding (Phase 11 follow-up) — makes a project `.json` file a
+ * genuinely complete, portable save, instead of just a reference to
+ * whatever happens to still be in this tab's in-memory asset registry.
+ * Previously the project file only stored an `assetRef` id; after any
+ * reload that id pointed at nothing, so imported models silently vanished
+ * and Claude's environment-scan asset library (src/ai/environmentScan.ts)
+ * always looked empty to anything other than the current, unsaved session.
+ *
+ * Base64-encoding the raw bytes into the same JSON file (rather than a
+ * second file, a zip, or IndexedDB) keeps the "single file" property the
+ * project file already had — see src/persist/projectFile.ts.
+ *
+ * Known gap: an .obj imported with a companion .mtl/textures (see
+ * loadOBJWithMaterial above) only has its own geometry embedded here —
+ * the material/texture files it referenced were loaded through a
+ * temporary, already-revoked blob-URL manager and were never kept around
+ * to re-fetch. It restores as untextured geometry, not as missing entirely.
+ * glTF/GLB (which embeds its own textures in one file) is unaffected.
+ */
+export interface EmbeddedAssetData {
+  id: string
+  name: string
+  kind: AssetKind
+  /** Original filename with extension — picks the right loader on restore. */
+  fileName: string
+  mimeType: string
+  /** Base64-encoded file bytes (or, for a painted canvas, its PNG encoding). */
+  data: string
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const chunkSize = 0x8000 // stay well under per-call argument limits
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: mimeType })
+}
+
+function guessMimeType(fileName: string, kind: AssetKind): string {
+  const ext = extOf(fileName)
+  if (kind === 'model') {
+    if (ext === 'glb') return 'model/gltf-binary'
+    if (ext === 'gltf') return 'model/gltf+json'
+    if (ext === 'fbx') return 'application/octet-stream'
+    return 'text/plain' // .obj
+  }
+  if (kind === 'audio') return ext === 'wav' ? 'audio/wav' : ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg'
+  return 'image/png'
+}
+
+/** Encodes one live AssetRecord's bytes for embedding in a project file. */
+export async function exportAssetAsEmbedded(record: AssetRecord): Promise<EmbeddedAssetData> {
+  // Painted textures (src/paint/paintCanvas.ts) have no source file or
+  // blob URL to fetch — encode the live canvas pixels directly.
+  if (record.texture?.image instanceof HTMLCanvasElement) {
+    const dataUrl = record.texture.image.toDataURL('image/png')
+    const data = dataUrl.slice(dataUrl.indexOf(',') + 1)
+    return { id: record.id, name: record.name, kind: 'image', fileName: `${record.name || record.id}.png`, mimeType: 'image/png', data }
+  }
+
+  const res = await fetch(record.url)
+  const blob = await res.blob()
+  const buf = await blob.arrayBuffer()
+  const fileName = record.sourceFileName ?? record.name
+  const mimeType = blob.type || guessMimeType(fileName, record.kind)
+  return { id: record.id, name: record.name, kind: record.kind, fileName, mimeType, data: arrayBufferToBase64(buf) }
+}
+
+/** Encodes every asset currently in the registry, for a project file save. Best-effort per asset. */
+export async function collectEmbeddedAssets(): Promise<EmbeddedAssetData[]> {
+  const records = Object.values(useAssetStore.getState().assets)
+  const out: EmbeddedAssetData[] = []
+  for (const record of records) {
+    try {
+      out.push(await exportAssetAsEmbedded(record))
+    } catch (e) {
+      console.warn(`Skipping asset "${record.name}" — failed to encode for save:`, e)
+    }
+  }
+  return out
+}
+
+/**
+ * Decodes one embedded asset and re-registers it in the live asset store
+ * under its ORIGINAL id (not a freshly generated one), so every
+ * `assetRef`/`clipAssetRef`/`material.map` already in the loaded scene
+ * keeps resolving exactly as it did when the project was saved.
+ */
+export async function importEmbeddedAsset(embedded: EmbeddedAssetData): Promise<void> {
+  const blob = base64ToBlob(embedded.data, embedded.mimeType)
+  const file = new File([blob], embedded.fileName, { type: embedded.mimeType })
+  const ext = extOf(embedded.fileName)
+  const url = URL.createObjectURL(file)
+
+  try {
+    if (embedded.kind === 'model') {
+      const loaded = ext === 'obj' ? await loadOBJ(url) : ext === 'fbx' ? await loadFBX(url) : await loadGLTF(url)
+      loaded.object3d.traverse((node) => {
+        if ((node as THREE.Mesh).isMesh) {
+          const mesh = node as THREE.Mesh
+          mesh.castShadow = true
+          mesh.receiveShadow = true
+        }
+      })
+      useAssetStore.getState().addAsset({
+        id: embedded.id,
+        name: embedded.name,
+        kind: 'model',
+        url,
+        object3d: loaded.object3d,
+        animations: loaded.animations.length > 0 ? loaded.animations : undefined,
+        sizeBytes: blob.size,
+        sourceFileName: embedded.fileName,
+      })
+      return
+    }
+
+    if (embedded.kind === 'image') {
+      const texture = await loadImageTexture(url)
+      useAssetStore.getState().addAsset({
+        id: embedded.id,
+        name: embedded.name,
+        kind: 'image',
+        url,
+        texture,
+        sizeBytes: blob.size,
+        sourceFileName: embedded.fileName,
+      })
+      return
+    }
+
+    // audio — same stub registration importFile does, just under the saved id.
+    useAssetStore.getState().addAsset({
+      id: embedded.id,
+      name: embedded.name,
+      kind: 'audio',
+      url,
+      sizeBytes: blob.size,
+      sourceFileName: embedded.fileName,
+    })
+  } catch (e) {
+    URL.revokeObjectURL(url)
+    throw new Error(`Failed to restore asset "${embedded.name}": ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/** Restores every embedded asset from a loaded project file. Best-effort: collects errors instead of aborting on the first bad one. */
+export async function restoreEmbeddedAssets(embedded: EmbeddedAssetData[]): Promise<{ errors: string[] }> {
+  const errors: string[] = []
+  for (const e of embedded) {
+    try {
+      await importEmbeddedAsset(e)
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err))
+    }
+  }
+  return { errors }
 }

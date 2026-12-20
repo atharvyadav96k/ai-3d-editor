@@ -7,9 +7,20 @@
  * envelope; we extract `.result` (a string) and parse THAT as the inner
  * `{ commands, reasoning }` JSON the model was asked to produce.
  *
+ * Session continuity: every CLI call used to be a brand-new, memoryless
+ * process — the only "memory" was a short text digest of the last 5 chat
+ * turns stuffed into the prompt, which doesn't feel like a real continued
+ * conversation. The CLI's JSON envelope carries a `session_id`; passing
+ * that back in via `--resume <id>` makes the next call genuinely continue
+ * the same Claude Code session (verified empirically: a second `--resume`
+ * call correctly recalled something only told to the first). The caller
+ * (server/ai.ts) threads `session_id` through from the frontend so a whole
+ * chat panel conversation — including validation-retry turns — resumes the
+ * same session instead of starting over each message.
+ *
  * If the inner JSON fails to parse, we do exactly one repair pass: ask
- * Claude again (same mechanism) with an instruction to return only valid
- * JSON matching the schema.
+ * Claude again (same mechanism, same session) with an instruction to
+ * return only valid JSON matching the schema.
  */
 import { spawn } from 'node:child_process'
 import { buildRepairInstruction } from '../src/ai/prompt.ts'
@@ -19,12 +30,15 @@ export interface ClaudeRunResult {
   data?: { commands: unknown; reasoning: unknown }
   /** Human-readable error, set when `data` is undefined. */
   error?: string
+  /** This turn's session id (new on the very first call, otherwise the same one that was resumed) — pass back in as `sessionId` on the next call. */
+  sessionId?: string
 }
 
 interface CliEnvelope {
   result?: string
   is_error?: boolean
   subtype?: string
+  session_id?: string
   [key: string]: unknown
 }
 
@@ -37,12 +51,19 @@ interface CliEnvelope {
 // aborts immediately rather than retrying), so it's worth erring generous.
 const CLI_TIMEOUT_MS = 300_000
 
-/** Runs `claude -p --output-format json --append-system-prompt <systemPrompt>` with `stdinPrompt` on stdin. */
-function runClaudeCli(systemPrompt: string, stdinPrompt: string): Promise<{ stdout: string; stderr: string; code: number | null }> {
+/** Runs `claude -p --output-format json --append-system-prompt <systemPrompt> [--resume <sessionId>]` with `stdinPrompt` on stdin. */
+function runClaudeCli(
+  systemPrompt: string,
+  stdinPrompt: string,
+  sessionId?: string,
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
+    const args = ['-p', '--output-format', 'json', '--append-system-prompt', systemPrompt]
+    if (sessionId) args.push('--resume', sessionId)
+
     let child
     try {
-      child = spawn('claude', ['-p', '--output-format', 'json', '--append-system-prompt', systemPrompt], {
+      child = spawn('claude', args, {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
     } catch (e) {
@@ -96,8 +117,8 @@ function runClaudeCli(systemPrompt: string, stdinPrompt: string): Promise<{ stdo
   })
 }
 
-/** Parses the CLI's outer JSON envelope and extracts the `result` string. */
-function extractResultField(stdout: string): string {
+/** Parses the CLI's outer JSON envelope and extracts the `result` string + `session_id`. */
+function extractResultField(stdout: string): { result: string; sessionId?: string } {
   let envelope: CliEnvelope
   try {
     envelope = JSON.parse(stdout) as CliEnvelope
@@ -110,7 +131,7 @@ function extractResultField(stdout: string): string {
   if (typeof envelope.result !== 'string') {
     throw new Error("'claude' CLI envelope did not contain a string 'result' field.")
   }
-  return envelope.result
+  return { result: envelope.result, sessionId: envelope.session_id }
 }
 
 /** Strips markdown code fences the model may wrap its JSON in, despite instructions not to. */
@@ -130,13 +151,15 @@ function parseInnerJson(resultText: string): { commands: unknown; reasoning: unk
 }
 
 /**
- * Runs the full round-trip: spawn claude with `systemPrompt` + `userPrompt`,
- * parse the inner JSON, and do one repair pass on parse failure.
+ * Runs the full round-trip: spawn claude with `systemPrompt` + `userPrompt`
+ * (resuming `sessionId` if given), parse the inner JSON, and do one repair
+ * pass on parse failure — the repair pass resumes whichever session id the
+ * first attempt actually produced, so it's still the same conversation.
  */
-export async function runClaude(systemPrompt: string, userPrompt: string): Promise<ClaudeRunResult> {
+export async function runClaude(systemPrompt: string, userPrompt: string, sessionId?: string): Promise<ClaudeRunResult> {
   let cliResult: { stdout: string; stderr: string; code: number | null }
   try {
-    cliResult = await runClaudeCli(systemPrompt, userPrompt)
+    cliResult = await runClaudeCli(systemPrompt, userPrompt, sessionId)
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) }
   }
@@ -148,31 +171,35 @@ export async function runClaude(systemPrompt: string, userPrompt: string): Promi
   }
 
   let resultText: string
+  let resumedSessionId: string | undefined
   try {
-    resultText = extractResultField(cliResult.stdout)
+    const extracted = extractResultField(cliResult.stdout)
+    resultText = extracted.result
+    resumedSessionId = extracted.sessionId
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) }
   }
 
   try {
     const data = parseInnerJson(resultText)
-    return { data }
+    return { data, sessionId: resumedSessionId }
   } catch (firstError) {
-    // One repair pass: ask Claude again to fix the JSON.
+    // One repair pass: ask Claude again to fix the JSON, resuming the same session.
     const repairPrompt = buildRepairInstruction(resultText, firstError instanceof Error ? firstError.message : String(firstError))
     let repairCli: { stdout: string; stderr: string; code: number | null }
     try {
-      repairCli = await runClaudeCli(systemPrompt, repairPrompt)
+      repairCli = await runClaudeCli(systemPrompt, repairPrompt, resumedSessionId)
     } catch (e) {
-      return { error: `JSON parse failed and repair pass could not run: ${e instanceof Error ? e.message : String(e)}` }
+      return { error: `JSON parse failed and repair pass could not run: ${e instanceof Error ? e.message : String(e)}`, sessionId: resumedSessionId }
     }
     try {
-      const repairResultText = extractResultField(repairCli.stdout)
-      const data = parseInnerJson(repairResultText)
-      return { data }
+      const repairExtracted = extractResultField(repairCli.stdout)
+      const data = parseInnerJson(repairExtracted.result)
+      return { data, sessionId: repairExtracted.sessionId ?? resumedSessionId }
     } catch (secondError) {
       return {
         error: `AI response was not valid JSON even after a repair attempt: ${secondError instanceof Error ? secondError.message : String(secondError)}`,
+        sessionId: resumedSessionId,
       }
     }
   }

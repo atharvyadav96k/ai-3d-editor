@@ -1,10 +1,13 @@
 /**
- * POST /api/ai handler. Accepts { sceneState, envScan, prompt, history },
- * composes the full system prompt (coordinate system + schema + command
- * vocabulary + response-format instructions, from src/ai/prompt.ts) and a
- * user-turn prompt carrying the scene/env/history context, runs it through
- * the `claude` CLI wrapper, and returns { commands, reasoning } or a
- * structured { error } — never throws past this handler.
+ * POST /api/ai handler. Accepts { sceneState, envScan, prompt, history,
+ * sessionId }, composes the full system prompt (coordinate system + schema
+ * + command vocabulary + response-format instructions, from
+ * src/ai/prompt.ts) and a user-turn prompt carrying the scene/env/history
+ * context, runs it through the `claude` CLI wrapper — resuming `sessionId`
+ * when given, so the chat panel's conversation is a real continued Claude
+ * Code session rather than a fresh process every message — and returns
+ * { commands, reasoning, sessionId } or a structured { error }. Never
+ * throws past this handler.
  */
 import type { Request, Response } from 'express'
 import { buildSystemPrompt } from '../src/ai/prompt.ts'
@@ -20,12 +23,17 @@ interface AiRequestBody {
   envScan?: unknown
   prompt?: unknown
   history?: AiHistoryTurn[]
+  /** Claude Code session id to resume (from a prior response's `sessionId`), or omitted to start a new session. */
+  sessionId?: string
 }
 
 function composeUserPrompt(body: AiRequestBody): string {
   const parts: string[] = []
 
-  if (Array.isArray(body.history) && body.history.length > 0) {
+  // Once a session is being resumed, Claude's own session already has this
+  // history natively — repeating it as text would just duplicate tokens.
+  // Only paste the digest in when there's no session yet to carry it.
+  if (!body.sessionId && Array.isArray(body.history) && body.history.length > 0) {
     const recent = body.history.slice(-5)
     parts.push(
       'Conversation so far (most recent turns):\n' +
@@ -62,16 +70,18 @@ export async function handleAiRequest(req: Request, res: Response): Promise<void
 
   const systemPrompt = buildSystemPrompt()
   const userPrompt = composeUserPrompt(body)
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined
 
   try {
-    const result = await runClaude(systemPrompt, userPrompt)
+    const result = await runClaude(systemPrompt, userPrompt, sessionId)
     if (result.error) {
-      res.status(502).json({ error: result.error })
+      res.status(502).json({ error: result.error, sessionId: result.sessionId })
       return
     }
     res.status(200).json({
       commands: result.data?.commands ?? [],
       reasoning: result.data?.reasoning ?? '',
+      sessionId: result.sessionId,
     })
   } catch (e) {
     // Defensive: runClaude should never throw, but never let this handler crash the server.

@@ -1,59 +1,81 @@
 /**
  * Project file persistence (Phase 11) — serialize the scene + command log
- * to a downloadable `.json` file, and parse one back.
+ * (+ every imported asset's actual bytes, see below) to a single
+ * downloadable `.json` file, and parse one back.
  *
- * IMPORTANT LIMITATION (carried over from Phase 8): imported 3D assets
- * (GLB/GLTF/OBJ) are held in-memory only for the current session (see
- * src/assets/import.ts) — the scene only stores an `assetRef` id pointing
- * at that in-memory entry, never the binary/geometry itself. Saving and
- * reloading a project does NOT persist those assets: after a reload, any
- * `SceneObject` with `type === 'asset'` will reference an asset id that no
- * longer resolves to anything, and will not render until the user
- * re-imports the original file and the app re-links it (not yet
- * automated). Callers of `downloadProjectFile` / the Save UI should warn
- * the user about this — see `sceneHasAssetObjects` below.
+ * Imported 3D assets (GLB/GLTF/OBJ/FBX/images/audio/painted textures) are
+ * base64-embedded directly in this same file via
+ * src/assets/import.ts's collectEmbeddedAssets/restoreEmbeddedAssets —
+ * this used to NOT be the case (assets lived only in the in-memory
+ * registry for the current tab, so a reload silently lost every imported
+ * model and left `assetRef`s dangling). Embedding keeps this one `.json`
+ * file a complete, portable save — no second file, no browser storage
+ * dependency. Format version 1 files (no `assets` field) still load; they
+ * just have nothing to restore.
  */
 import type { Command, Scene } from '../scene/schema.ts'
+import { collectEmbeddedAssets, restoreEmbeddedAssets, type EmbeddedAssetData } from '../assets/import.ts'
 
-export const PROJECT_FILE_FORMAT_VERSION = 1
+export const PROJECT_FILE_FORMAT_VERSION = 2
 
 export interface ProjectFile {
   formatVersion: number
   savedAt: number
   scene: Scene
   commandLog: Command[]
+  /** Every imported asset's bytes, embedded — see module doc comment. Added in format version 2. */
+  assets: EmbeddedAssetData[]
 }
 
 export interface LoadedProject {
   scene: Scene
   commandLog: Command[]
+  assets: EmbeddedAssetData[]
 }
 
-/** True if the scene references any imported-asset objects, which will not survive a reload. */
+/** True if the scene references any imported-asset objects. */
 export function sceneHasAssetObjects(scene: Scene): boolean {
   return scene.objects.some((o) => o.type === 'asset')
 }
 
 /**
- * Serializes `{scene, commandLog}` into a JSON string suitable for a
- * `.json` project file. `commandLog` is usually `scene.commandLog`, but is
- * accepted separately so callers can save an out-of-band log (e.g. before
- * it's folded back into the scene) without this module assuming which.
- * The two are reconciled into the saved scene for consistency.
+ * Serializes `{scene, commandLog}` into a JSON string — scene graph only,
+ * no asset bytes. Used by autosave (src/persist/autosave.ts), which writes
+ * to localStorage and must stay small; embedding a multi-megabyte model
+ * there would blow the storage quota immediately. For a complete,
+ * asset-including save, use `serializeProjectWithAssets` instead.
  */
 export function serializeProject(scene: Scene, commandLog: Command[]): string {
-  const file: ProjectFile = {
+  const file: Omit<ProjectFile, 'assets'> = {
     formatVersion: PROJECT_FILE_FORMAT_VERSION,
     savedAt: Date.now(),
     scene: { ...scene, commandLog },
     commandLog,
   }
-  return JSON.stringify(file, null, 2)
+  return JSON.stringify(file)
 }
 
-/** Triggers a browser download of the serialized project as a `.json` file. */
-export function downloadProjectFile(scene: Scene, commandLog: Command[], filename: string): void {
-  const json = serializeProject(scene, commandLog)
+/**
+ * Serializes `{scene, commandLog}` PLUS every imported asset's actual
+ * bytes into one JSON string — this is what the user-facing "Save"
+ * produces, so the resulting `.json` file is a genuinely complete project,
+ * not just a reference to assets that only exist in this browser tab.
+ */
+export async function serializeProjectWithAssets(scene: Scene, commandLog: Command[]): Promise<string> {
+  const assets = await collectEmbeddedAssets()
+  const file: ProjectFile = {
+    formatVersion: PROJECT_FILE_FORMAT_VERSION,
+    savedAt: Date.now(),
+    scene: { ...scene, commandLog },
+    commandLog,
+    assets,
+  }
+  return JSON.stringify(file)
+}
+
+/** Triggers a browser download of the serialized project (with embedded assets) as a single `.json` file. */
+export async function downloadProjectFile(scene: Scene, commandLog: Command[], filename: string): Promise<void> {
+  const json = await serializeProjectWithAssets(scene, commandLog)
   const blob = new Blob([json], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const name = filename.endsWith('.json') ? filename : `${filename}.json`
@@ -108,7 +130,7 @@ function assertProjectShape(data: unknown): asserts data is ProjectFile {
   }
 }
 
-/** Parses + validates a project file's raw JSON text. Throws a clear Error on bad shape/JSON. */
+/** Parses + validates a project file's raw JSON text. Throws a clear Error on bad shape/JSON. Does not restore assets — see `loadProjectFile`. */
 export function parseProjectFile(text: string): LoadedProject {
   let data: unknown
   try {
@@ -122,15 +144,30 @@ export function parseProjectFile(text: string): LoadedProject {
   const d = data as unknown as Record<string, unknown>
   const sceneLike = (typeof d.scene === 'object' && d.scene !== null ? d.scene : d) as Scene
   const commandLog = Array.isArray(d.commandLog) ? (d.commandLog as Command[]) : sceneLike.commandLog
+  // Format version 1 files have no `assets` field — treat as "nothing embedded", not an error.
+  const assets = Array.isArray(d.assets) ? (d.assets as EmbeddedAssetData[]) : []
 
   // Keep scene.commandLog and the returned commandLog consistent.
   const scene: Scene = { ...sceneLike, commandLog }
 
-  return { scene, commandLog }
+  return { scene, commandLog, assets }
 }
 
-/** Reads a File (e.g. from an <input type="file">) and parses it as a project file. */
-export async function loadProjectFile(file: File): Promise<LoadedProject> {
+export interface LoadProjectFileResult extends LoadedProject {
+  /** Per-asset failures from restoring embedded assets — the scene/commandLog still load regardless. */
+  assetErrors: string[]
+}
+
+/**
+ * Reads a File (e.g. from an <input type="file">) and parses it as a
+ * project file, AND decodes+re-registers every embedded asset into the
+ * live asset store (src/assets/import.ts) under its original id, so the
+ * loaded scene's `assetRef`s resolve immediately — no manual re-import
+ * step needed.
+ */
+export async function loadProjectFile(file: File): Promise<LoadProjectFileResult> {
   const text = await file.text()
-  return parseProjectFile(text)
+  const parsed = parseProjectFile(text)
+  const { errors } = await restoreEmbeddedAssets(parsed.assets)
+  return { ...parsed, assetErrors: errors }
 }

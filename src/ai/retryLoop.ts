@@ -32,6 +32,7 @@ export type RetryLoopOutcome =
       appliedCommands: CommandInput[]
       attempts: number
       attemptLog: RetryAttemptLog[]
+      sessionId?: string
     }
   | {
       status: 'error'
@@ -40,6 +41,7 @@ export type RetryLoopOutcome =
       attempts: number
       errors?: ValidationError[]
       attemptLog: RetryAttemptLog[]
+      sessionId?: string
     }
 
 /** Narrows a loosely-typed command coming back from the AI into a CommandInput, or null if malformed. */
@@ -75,14 +77,17 @@ function applyBatchAtomically(commands: CommandInput[]): { ok: true } | { ok: fa
 
 export interface RunRetryLoopInput {
   prompt: string
-  /** Last 3-5 conversation turns, oldest first — passed through to the backend as-is. */
+  /** Last 3-5 conversation turns, oldest first — passed through to the backend as-is (used only when there's no sessionId yet). */
   history: AiHistoryTurn[]
+  /** Claude Code session id to resume (from a prior call's outcome), so this whole exchange — including any retries below — continues the same conversation instead of starting fresh. */
+  sessionId?: string
 }
 
-export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Promise<RetryLoopOutcome> {
+export async function runRetryLoop({ prompt, history, sessionId }: RunRetryLoopInput): Promise<RetryLoopOutcome> {
   const attemptLog: RetryAttemptLog[] = []
   let lastReasoning = ''
   let currentPrompt = prompt
+  let currentSessionId = sessionId
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     const scene = useSceneStore.getState().scene
@@ -93,7 +98,12 @@ export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Prom
       envScan,
       prompt: currentPrompt,
       history,
+      sessionId: currentSessionId,
     })
+
+    // Capture whatever session id this turn produced even on failure, so a
+    // later retry (or the next user message) can still resume it.
+    currentSessionId = response.sessionId ?? currentSessionId
 
     if (isAiError(response)) {
       attemptLog.push({ attempt, reasoning: '', requestedCommands: [], appliedCount: 0 })
@@ -103,6 +113,7 @@ export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Prom
         lastReasoning,
         attempts: attempt,
         attemptLog,
+        sessionId: currentSessionId,
       }
     }
 
@@ -115,14 +126,14 @@ export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Prom
       // Nothing to apply — Claude answered without changing the scene
       // (e.g. "no scene changes needed"). Treat as success with an empty batch.
       attemptLog.push({ attempt, reasoning, requestedCommands: [], appliedCount: 0 })
-      return { status: 'success', reasoning, appliedCommands: [], attempts: attempt, attemptLog }
+      return { status: 'success', reasoning, appliedCommands: [], attempts: attempt, attemptLog, sessionId: currentSessionId }
     }
 
     const result = applyBatchAtomically(commands)
 
     if (result.ok) {
       attemptLog.push({ attempt, reasoning, requestedCommands: commands, appliedCount: commands.length })
-      return { status: 'success', reasoning, appliedCommands: commands, attempts: attempt, attemptLog }
+      return { status: 'success', reasoning, appliedCommands: commands, attempts: attempt, attemptLog, sessionId: currentSessionId }
     }
 
     attemptLog.push({
@@ -141,12 +152,15 @@ export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Prom
         attempts: attempt,
         errors: result.errors,
         attemptLog,
+        sessionId: currentSessionId,
       }
     }
 
     // Build the repair prompt for the next attempt — the scene was already
     // rolled back inside applyBatchAtomically, so Claude sees the original
-    // (unchanged) state next time via the fresh `scene` read above.
+    // (unchanged) state next time via the fresh `scene` read above. Resumed
+    // via currentSessionId, so Claude also still remembers its own prior
+    // attempt and reasoning without us needing to re-paste it all here.
     currentPrompt = buildValidationRetryInstruction(prompt, reasoning, result.errors, attempt + 1, MAX_ATTEMPTS)
   }
 
@@ -157,5 +171,6 @@ export async function runRetryLoop({ prompt, history }: RunRetryLoopInput): Prom
     lastReasoning,
     attempts: MAX_ATTEMPTS,
     attemptLog,
+    sessionId: currentSessionId,
   }
 }

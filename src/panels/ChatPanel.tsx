@@ -37,6 +37,11 @@ export function ChatPanel() {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const historyRef = useRef<AiHistoryTurn[]>([])
+  // The Claude Code session this chat is resuming — set once the first
+  // response comes back, then reused on every later message so the whole
+  // conversation is one continuous session instead of a fresh process per
+  // message. Cleared only by "New chat".
+  const sessionIdRef = useRef<string | undefined>(undefined)
   const listRef = useRef<HTMLDivElement | null>(null)
 
   const pushMessage = (m: ChatMessage) => {
@@ -61,7 +66,12 @@ export function ChatPanel() {
     setBusy(true)
 
     try {
-      const outcome: RetryLoopOutcome = await runRetryLoop({ prompt, history: historyRef.current })
+      const outcome: RetryLoopOutcome = await runRetryLoop({
+        prompt,
+        history: historyRef.current,
+        sessionId: sessionIdRef.current,
+      })
+      sessionIdRef.current = outcome.sessionId ?? sessionIdRef.current
 
       if (outcome.status === 'success') {
         pushHistory({ role: 'assistant', content: outcome.reasoning })
@@ -98,11 +108,26 @@ export function ChatPanel() {
     }
   }
 
+  const handleNewChat = () => {
+    sessionIdRef.current = undefined
+    historyRef.current = []
+    setMessages([])
+  }
+
   return (
     <div className="flex h-full flex-col">
-      <h2 className="shrink-0 border-b border-zinc-800 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-        Chat
-      </h2>
+      <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-3 py-2">
+        <h2 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">Chat</h2>
+        <button
+          type="button"
+          onClick={handleNewChat}
+          disabled={busy || messages.length === 0}
+          className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+          title="Start a fresh Claude session — this chat's memory won't carry over"
+        >
+          New chat
+        </button>
+      </div>
 
       <div ref={listRef} className="flex-1 space-y-2 overflow-y-auto px-3 py-2">
         {messages.length === 0 && (

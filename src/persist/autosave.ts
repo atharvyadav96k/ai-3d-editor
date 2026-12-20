@@ -65,9 +65,9 @@ export function checkForAutosave(): AutosaveSnapshot | null {
     const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { savedAt?: unknown }
-    const { scene, commandLog } = parseProjectFile(raw)
+    const { scene, commandLog, assets } = parseProjectFile(raw)
     const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now()
-    return { scene, commandLog, savedAt }
+    return { scene, commandLog, assets, savedAt }
   } catch {
     return null
   }

@@ -11,7 +11,7 @@ import {
   startAutosave,
   type AutosaveSnapshot,
 } from './persist/autosave.ts'
-import { downloadProjectFile, loadProjectFile, sceneHasAssetObjects } from './persist/projectFile.ts'
+import { downloadProjectFile, loadProjectFile } from './persist/projectFile.ts'
 import { redo, undo, undoLastAiBatch, useCanRedo, useCanUndo, useUndoRedoShortcuts } from './persist/undoRedo.ts'
 import { useSceneStore } from './scene/store.ts'
 import { Timeline } from './timeline/Timeline.tsx'
@@ -44,18 +44,19 @@ function PersistToolbar() {
   const loadScene = useSceneStore((s) => s.loadScene)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [assetWarnings, setAssetWarnings] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
-  const handleSave = () => {
-    if (sceneHasAssetObjects(scene)) {
-      const proceed = window.confirm(
-        'This scene references imported 3D assets. Imported assets are not ' +
-          'saved in the project file (Phase 8 limitation) — they will be ' +
-          'missing after reload unless you re-import them. Save anyway?',
-      )
-      if (!proceed) return
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      // Embeds every imported asset's bytes into the one .json file (see
+      // src/persist/projectFile.ts) — can take a moment for large models.
+      const filename = `${scene.meta.name || 'scene'}.json`
+      await downloadProjectFile(scene, scene.commandLog, filename)
+    } finally {
+      setSaving(false)
     }
-    const filename = `${scene.meta.name || 'scene'}.json`
-    downloadProjectFile(scene, scene.commandLog, filename)
   }
 
   const handleLoadClick = () => fileInputRef.current?.click()
@@ -65,18 +66,20 @@ function PersistToolbar() {
     e.target.value = ''
     if (!file) return
     try {
-      const { scene: loaded } = await loadProjectFile(file)
+      const { scene: loaded, assetErrors } = await loadProjectFile(file)
       loadScene(loaded)
       setLoadError(null)
+      setAssetWarnings(assetErrors)
     } catch (err) {
       setLoadError((err as Error).message)
+      setAssetWarnings([])
     }
   }
 
   return (
     <div className="flex items-center gap-1.5">
-      <button type="button" className={toolbarBtn} onClick={handleSave} title="Save project to a .json file">
-        Save
+      <button type="button" className={toolbarBtn} onClick={handleSave} disabled={saving} title="Save project (with embedded assets) to a single .json file">
+        {saving ? 'Saving…' : 'Save'}
       </button>
       <button type="button" className={toolbarBtn} onClick={handleLoadClick} title="Load project from a .json file">
         Load
@@ -89,6 +92,11 @@ function PersistToolbar() {
         onChange={handleFileChosen}
       />
       {loadError && <span className="ml-1 text-xs text-red-400">{loadError}</span>}
+      {assetWarnings.length > 0 && (
+        <span className="ml-1 text-xs text-amber-400" title={assetWarnings.join('\n')}>
+          {assetWarnings.length} asset{assetWarnings.length === 1 ? '' : 's'} failed to restore
+        </span>
+      )}
     </div>
   )
 }

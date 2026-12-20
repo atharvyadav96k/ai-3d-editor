@@ -83,6 +83,33 @@ export function AssetLibrary() {
     }
   }
 
+  /** Names of every object/audio track still referencing this asset — deleting it would leave them dangling. */
+  const findUsages = (assetId: string): string[] => {
+    const scene = useSceneStore.getState().scene
+    const names: string[] = []
+    for (const o of scene.objects) {
+      if (o.assetRef === assetId || o.material.map === assetId || o.animation?.clipAssetRef === assetId) {
+        names.push(o.name)
+      }
+    }
+    for (const a of scene.audio) {
+      if (a.assetRef === assetId) names.push(a.name)
+    }
+    return names
+  }
+
+  const handleDelete = (asset: AssetRecord) => {
+    const usages = findUsages(asset.id)
+    if (usages.length > 0) {
+      const proceed = window.confirm(
+        `"${asset.name}" is still used by: ${usages.join(', ')}. Deleting it will leave those showing a placeholder/missing texture instead of breaking the scene. Delete anyway?`,
+      )
+      if (!proceed) return
+    }
+    if (asset.url) URL.revokeObjectURL(asset.url)
+    useAssetStore.getState().removeAsset(asset.id)
+  }
+
   return (
     <div className="flex h-full flex-col">
       <h2 className="shrink-0 border-b border-zinc-800 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
@@ -178,6 +205,14 @@ export function AssetLibrary() {
                   stub
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => handleDelete(asset)}
+                className="shrink-0 rounded bg-red-900/50 px-1.5 py-0.5 text-[10px] text-red-200 hover:bg-red-800"
+                title="Delete this asset from the library"
+              >
+                Delete
+              </button>
             </li>
           ))}
         </ul>
